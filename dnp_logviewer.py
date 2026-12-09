@@ -18,6 +18,9 @@ them. Exports (CSV, PNG) go to <base dir>/exports.
 Uses pandas if it is installed (several times faster for weeks of data);
 works without it.
 
+One viewer per screen: starting it again (or the monitor's "Open log viewer"
+button) brings the open one to the front.
+
 Run:   python3 /home/nmrsu/dnp_monitor/dnp_logviewer.py
        python3 dnp_logviewer.py --start "2026-11-01 08:00" --stop "2026-11-02 08:00"
 """
@@ -32,6 +35,7 @@ import operator
 import os
 import queue
 import re
+import socket
 import sys
 import threading
 import time
@@ -290,7 +294,7 @@ def build_sources(base):
         pass
     names, ami_poll = [], 60.0
     for section in parser.sections():
-        if section.lower() == "lakeshore336":
+        if section.lower() in ("lakeshore336", "amc527"):
             continue
         if section.lower() == "ami1700":
             try:
@@ -2055,6 +2059,79 @@ class ViewerApp:
             pass
 
 
+# ==========================================================================
+# One window per screen (the same code is in dnp_monitor.py)
+# ==========================================================================
+
+def display_name():
+    display = os.environ.get("DISPLAY", "")
+    return display[:-2] if display.endswith(".0") else display
+
+
+def instance_address(name):
+    """Linux abstract socket, one per program, user and X display; the kernel frees it when the
+    program ends, so a crash leaves nothing behind."""
+    return "\0dnp_{}:{}:{}".format(name, os.getuid(), display_name())
+
+
+def claim_instance(name):
+    """A listening socket if no copy of <name> is open on this screen, else None."""
+    if not sys.platform.startswith("linux") or not hasattr(socket, "AF_UNIX"):
+        return False                 # no check possible here: always the first copy
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        server.bind(instance_address(name))
+    except OSError:
+        server.close()
+        return None
+    server.listen(4)
+    server.setblocking(False)
+    return server
+
+
+def raise_running_copy(name, timeout=15.0):
+    """Ask the copy of <name> open on this screen to come to the front; True if it answered."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(timeout)
+            client.connect(instance_address(name))
+            client.sendall(b"raise\n")
+            return client.recv(16).startswith(b"ok")
+    except OSError:
+        return False
+
+
+def serve_instance(server, on_raise):
+    """Answer pending 'raise' requests (called from the Tk loop; never blocks for long)."""
+    if not server:
+        return
+    while True:
+        try:
+            conn, _ = server.accept()
+        except OSError:              # BlockingIOError: nobody waiting
+            return
+        try:
+            conn.settimeout(1.0)
+            if conn.recv(16).startswith(b"raise"):
+                on_raise()
+                conn.sendall(b"ok\n")
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+
+def bring_to_front(window):
+    try:
+        window.deiconify()
+        window.lift()
+        window.attributes("-topmost", True)
+        window.after(400, lambda: window.attributes("-topmost", False))
+        window.focus_force()
+    except tk.TclError:
+        pass
+
+
 def main():
     parser = argparse.ArgumentParser(description="Plots the logs written by dnp_monitor.py.")
     parser.add_argument("--base-dir", default=BASE_DIR, help="folder with the log folders (default %(default)s)")
@@ -2073,6 +2150,14 @@ def main():
             except ValueError as error:
                 parser.error("{!r}: {}".format(value, error))
 
+    instance = False
+    if not args.snapshot:
+        instance = claim_instance("logviewer")
+        if instance is None:
+            if raise_running_copy("logviewer"):
+                print("The log viewer is already open on this screen: brought it to the front.", file=sys.stderr)
+                return 0
+            print("Another log viewer holds this screen but did not answer; opening a new one.", file=sys.stderr)
     root = tk.Tk()
     if args.geometry:
         root.geometry(args.geometry)
@@ -2081,6 +2166,13 @@ def main():
         height = min(1000, root.winfo_screenheight() - 90)
         root.geometry("{}x{}+20+20".format(width, height))
     ViewerApp(root, args, build_sources(args.base_dir))
+
+    def answer_raise():
+        serve_instance(instance, lambda: bring_to_front(root))
+        root.after(500, answer_raise)
+
+    if instance:
+        root.after(500, answer_raise)
     root.mainloop()
     return 0
 

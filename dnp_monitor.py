@@ -9,11 +9,14 @@ Left half:  one panel per MAS3 controller (both logged all the time), stacked
             bearing and drive pressures, bearing sense and frame cooling, the
             spin-rate RMSD over 10 s and 2 min, and a plot: past 24 h (left,
             2/3 of the width) and past 30 min (right, 1/3).
-Right half: Lake Shore 336 bearing (A) and drive (B) temperatures with the
-            setpoint/ramp/PID controls (Control checkbox, locks after 30 s
-            without edits), the heat-exchanger LN2 level from the AMI Model
-            1700 with its autofill start/stop levels (same kind of Control
-            checkbox), and plots of the past 24 h and 30 min.
+Right half: at the top, the AMC 527 GHz source as the AWG server reports it
+            (on/off, mode, frequency, drive; every 1 s) with Stop and a CW tone
+            behind its own Control checkbox. Below it, Lake Shore 336 bearing
+            (A) and drive (B) temperatures with the setpoint/ramp/PID controls
+            (Control checkbox, locks after 30 s without edits), the
+            heat-exchanger LN2 level from the AMI Model 1700 with its autofill
+            start/stop levels (same kind of Control checkbox), and plots of the
+            past 24 h and 30 min.
 
 Everything lives under BASE_DIR (default /home/nmrsu/dnp_monitor):
     dnp_monitor.py                 this program
@@ -22,6 +25,7 @@ Everything lives under BASE_DIR (default /home/nmrsu/dnp_monitor):
     mas_logs/<controller>/         MAS CSV files, one folder per controller
     lakeshore336_logs/             Lake Shore CSV files (full and _fast)
     ami1700_logs/                  AMI 1700 LN2 level CSV files
+    awg_logs/                      AMC 527 source state, one line per change
     housekeeping.log               what the log housekeeping compressed/deleted
 
 Housekeeping: log files are gzipped (file.csv -> file.csv.gz) 2 days after
@@ -32,6 +36,15 @@ MAS3 access is read-only: the spin rate comes from /DeviceStatus.html (no
 login) and the pressures from a plain read of the Manual Rotation page with a
 login session. The program only ever submits the login and logout forms; it
 never submits any form of the Manual Rotation page.
+
+AMC 527: the status comes from the AWG server's read-only status port (1235;
+awg_dnp_server.m with the status port). Stop and CW are sent to its command
+port (1234), once each, and read back from the status. CW asks for a
+confirmation and is refused while a DNP run is in progress (dnp_active.json,
+written by the acquisition scripts); Stop asks only during a run.
+
+One copy per computer logs; starting the monitor again on the same screen
+brings the open window to the front instead.
 
 Requires Python >= 3.6 with matplotlib, numpy, and tkinter.
 
@@ -152,6 +165,21 @@ LS_FEATURES = {"htrst": True}      # set False (for the whole run) if the 336 do
 # --- AMI Model 1700 (heat-exchanger LN2 level) ----------------------------------
 AMI_LOG_SUBDIR = "ami1700_logs"
 AMI_DEFAULTS = {"ip": "192.0.2.30", "http_port": 80, "scpi_port": 7180, "poll_seconds": 60.0, "enabled": True}
+
+# --- AMC 527 GHz source, through the AWG server (awg_dnp_server.m) -------------------
+AWG_LOG_SUBDIR = "awg_logs"
+AWG_DEFAULTS = {"host": "", "port": 1234, "status_port": 1235, "cw_min_ghz": 525.0, "cw_max_ghz": 530.0,
+                "max_amp_v": 0.4, "enabled": True}
+AWG_CMD_FILE = "/opt/dnptools/awg_cmd.py"          # its HOST and PORT are used when [AMC527] host is empty
+AWG_POWER_CAL = "/opt/dnptools/awg_power_cal.txt"  # drive voltage (mV) -> source power (mW)
+AWG_HARD_MAX_V = 0.4                               # full drive; never more, whatever the config says
+AWG_POLL_S = 1.0                                   # status is read this often (logged only when it changes)
+AWG_STATUS_TIMEOUT_S = 2.0
+AWG_READBACK_S = 60.0                              # a command not reported back by then is flagged
+DNP_ACTIVE_PATH = "/opt/nmrdata/dnp_active.json"   # the DNP run in progress (dnp_core.py)
+DNP_ACTIVE_STALE_S = 600
+AWG_CSV_COLUMNS = ["time_local", "unix_time", "host", "reachable", "output", "mode", "freq_ghz", "amp_v",
+                   "command", "result", "since", "from", "dnp_run", "event"]
 
 # --- Look --------------------------------------------------------------------
 UI_FONT = "Helvetica"
@@ -351,7 +379,8 @@ class ConfigError(Exception):
 def load_config(path):
     """
     Returns (MAS controllers in file order, Lake Shore host/port, AMI 1700 settings,
-    whether the file was created, whether the [AMI1700] section was added to it).
+    whether the file was created, whether the [AMI1700] section was added to it,
+    AMC 527 settings from the optional [AMC527] section).
     """
     path = Path(path)
     created = False
@@ -379,11 +408,29 @@ def load_config(path):
     controllers = OrderedDict()
     lakeshore = {"host": LS_HOST, "port": LS_PORT}
     ami = dict(AMI_DEFAULTS)
+    awg = dict(AWG_DEFAULTS)
     for name in parser.sections():
         section = parser[name]
 
         def fail(message):
             raise ConfigError("{}, section [{}]: {}".format(path, name, message))
+
+        if name.lower() == "amc527":
+            awg["host"] = section.get("host", "").strip()
+            try:
+                awg["port"] = section.getint("port", AWG_DEFAULTS["port"])
+                awg["status_port"] = section.getint("status_port", AWG_DEFAULTS["status_port"])
+                awg["cw_min_ghz"] = section.getfloat("cw_min_ghz", AWG_DEFAULTS["cw_min_ghz"])
+                awg["cw_max_ghz"] = section.getfloat("cw_max_ghz", AWG_DEFAULTS["cw_max_ghz"])
+                awg["max_amp_v"] = section.getfloat("max_amp_v", AWG_DEFAULTS["max_amp_v"])
+                awg["enabled"] = section.getboolean("enabled", True)
+            except ValueError as error:
+                fail(str(error))
+            if not awg["cw_min_ghz"] < awg["cw_max_ghz"]:
+                fail("cw_min_ghz must be below cw_max_ghz")
+            if not 0 < awg["max_amp_v"] <= AWG_HARD_MAX_V:
+                fail("max_amp_v must be above 0 and at most {:g}".format(AWG_HARD_MAX_V))
+            continue
 
         if name.lower() == "lakeshore336":
             lakeshore["host"] = section.get("host", LS_HOST).strip()
@@ -434,7 +481,7 @@ def load_config(path):
         raise ConfigError("{}: no MAS controller sections".format(path))
     if len(controllers) > 3:
         raise ConfigError("{}: at most 3 MAS controllers fit in the window".format(path))
-    return controllers, lakeshore, ami, created, ami_added
+    return controllers, lakeshore, ami, created, ami_added, awg
 
 
 # ==========================================================================
@@ -1809,6 +1856,234 @@ class AmiPoller(threading.Thread):
 
 
 # ==========================================================================
+# AMC 527 GHz source: status and commands through the AWG server
+# (rspalani/awg-dnp-server). Commands go to its command port (1234), exactly as
+# awg_cmd.py sends them; the status comes from its read-only status port (1235),
+# which answers the line "status" with one line of JSON. Status is read every
+# AWG_POLL_S s and logged (awg_logs/) only when it changes.
+# ==========================================================================
+
+def awg_address_from_cmd_file(path=AWG_CMD_FILE):
+    """(HOST, PORT) set in awg_cmd.py, or (None, None)."""
+    try:
+        text = Path(path).read_text()
+    except OSError:
+        return None, None
+    host = re.search(r"""^HOST\s*=\s*['"]([^'"]+)['"]""", text, re.M)
+    port = re.search(r"^PORT\s*=\s*(\d+)", text, re.M)
+    return (host.group(1) if host else None), (int(port.group(1)) if port else None)
+
+
+def read_awg_status(host, port, timeout=AWG_STATUS_TIMEOUT_S):
+    """One status reading from the server's status port, as a dict."""
+    with socket.create_connection((host, port), timeout) as sock:
+        sock.settimeout(timeout)
+        sock.sendall(b"status\n")
+        data = b""
+        while b"\n" not in data:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+            if len(data) > 65536:
+                break
+    line = data.split(b"\n", 1)[0].strip()
+    if not line:
+        raise ConnectionError("the server closed the connection without an answer")
+    status = json.loads(line.decode("utf-8", "replace"))
+    if not isinstance(status, dict):
+        raise ValueError("unexpected status reply")
+    return status
+
+
+def send_awg_command(host, port, command, timeout=10.0):
+    """Sends one command line to the AWG server's command port (as awg_cmd.py does)."""
+    with socket.create_connection((host, port), timeout) as sock:
+        sock.settimeout(timeout)
+        sock.sendall((command + "\n").encode("ascii"))
+
+
+def dnp_active_run():
+    """The DNP run in progress (written by dnp_core.py, with a heartbeat), or None."""
+    try:
+        if time.time() - os.path.getmtime(DNP_ACTIVE_PATH) > DNP_ACTIVE_STALE_S:
+            return None
+        with open(DNP_ACTIVE_PATH) as handle:
+            run = json.load(handle)
+        return run if isinstance(run, dict) and run.get("run_id") else None
+    except (OSError, ValueError):
+        return None
+
+
+def load_awg_power_cal(path=AWG_POWER_CAL):
+    """[(drive V, power mW)] from awg_power_cal.txt, sorted; [] if not readable."""
+    points = []
+    try:
+        for line in Path(path).read_text().splitlines():
+            parts = line.split("#")[0].replace(",", " ").split()
+            if len(parts) >= 2:
+                try:
+                    points.append((float(parts[0]) / 1000.0, float(parts[1])))
+                except ValueError:
+                    pass
+    except OSError:
+        return []
+    return sorted(points)
+
+
+def awg_power_mw(cal, volts):
+    """Source power (mW) at drive volts, interpolated linearly in the calibration; None outside it."""
+    if not cal or volts is None:
+        return None
+    for (v0, p0), (v1, p1) in zip(cal, cal[1:]):
+        if v0 <= volts <= v1 and v1 > v0:
+            return p0 + (p1 - p0) * (volts - v0) / (v1 - v0)
+    return cal[-1][1] if abs(volts - cal[-1][0]) < 1e-9 else None
+
+
+def awg_number(value):
+    """A number from the status (lists, e.g. two frequencies, give their first); None if none."""
+    if isinstance(value, list):
+        value = value[0] if value else None
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if math.isnan(value) else value
+
+
+def awg_error_text(error):
+    text = "{}: {}".format(type(error).__name__, error)
+    for pattern, short in (("timed out", "no answer (server busy, or not running)"),
+                           ("refused", "connection refused (server not running, or no status port)"),
+                           ("No route", "no route to host"), ("unreachable", "network unreachable"),
+                           ("closed the connection", "closed without an answer"),
+                           ("Expecting", "unexpected reply"), ("JSON", "unexpected reply")):
+        if pattern in text:
+            return short
+    return text[-60:]
+
+
+class AwgLog:
+    """awg_logs/awg_<date>.csv: one row per change of the status, and one per command sent
+    from the monitor; a new file every NEW_FILE_EVERY_S."""
+
+    def __init__(self, folder, host):
+        self.folder = folder
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self.host = host
+        self.handle = self.writer = self.started = None
+
+    def write(self, epoch, status, reachable, run, event=""):
+        if self.handle is None or epoch - self.started >= NEW_FILE_EVERY_S:
+            self.close()
+            path = self.folder / "awg_{}.csv".format(datetime.fromtimestamp(epoch).strftime("%Y-%m-%d_%H%M%S"))
+            self.handle = open(str(path), "a", newline="")
+            self.writer = csv.writer(self.handle)
+            if self.handle.tell() == 0:
+                self.writer.writerow(AWG_CSV_COLUMNS)
+            self.started = epoch
+        status = status or {}
+
+        def num(key):
+            value = status.get(key)
+            if isinstance(value, list):
+                return " ".join("{:g}".format(v) for v in value if isinstance(v, (int, float)))
+            return "" if value is None else value
+        self.writer.writerow([datetime.fromtimestamp(epoch).isoformat(timespec="seconds"), "{:.3f}".format(epoch),
+                              self.host, "yes" if reachable else "no", status.get("output", ""),
+                              status.get("mode", ""), num("freq_ghz"), num("amp_v"), status.get("command", ""),
+                              status.get("result", ""), status.get("since", ""), status.get("from", ""),
+                              run or "", event])
+        self.handle.flush()
+
+    def close(self):
+        if self.handle is not None:
+            self.handle.close()
+            self.handle = None
+
+
+class AwgPoller(threading.Thread):
+    """Reads the AWG server's status every AWG_POLL_S s, logs changes, and sends the commands
+    queued by the panel (only while its Control is on; never retried)."""
+
+    def __init__(self, cfg, folder, out_queue, controls):
+        super().__init__(daemon=True)
+        self.cfg = cfg
+        self.out_queue = out_queue
+        self.controls = controls
+        self.wake = threading.Event()
+        self.stop_event = threading.Event()
+        self.log = AwgLog(folder, "{}:{}".format(cfg["host"], cfg["status_port"]))
+        self.last_key = None
+
+    def stop(self):
+        self.stop_event.set()
+        self.wake.set()
+
+    def poll(self):
+        epoch = time.time()
+        run = dnp_active_run()
+        run_text = "{} {}".format(run.get("kind", "?"), run.get("label", "?")) if run else ""
+        try:
+            status, error = read_awg_status(self.cfg["host"], self.cfg["status_port"]), ""
+        except (OSError, ValueError) as exc:
+            status, error = None, awg_error_text(exc)
+        if status is not None:
+            key = ("ok",) + tuple(json.dumps(status.get(k), sort_keys=True)
+                                  for k in ("output", "mode", "freq_ghz", "amp_v", "command", "result", "since"))
+        else:
+            key = ("error", error)
+        key += (run_text,)
+        if key != self.last_key:
+            try:
+                self.log.write(epoch, status, status is not None, run_text,
+                               "" if status is not None else "status not readable: " + error)
+            except OSError as exc:
+                print("AMC 527: could not write the log: {}".format(exc), file=sys.stderr)
+            self.last_key = key
+        self.out_queue.put(("reading", {"epoch": epoch, "status": status, "error": error, "run": run}))
+
+    def send(self, request):
+        epoch = time.time()
+        try:
+            self.controls.check(request)
+            send_awg_command(self.cfg["host"], self.cfg["port"], request["command"])
+            ok, message = True, "sent '{}'; waiting for the AWG server to report it".format(request["command"])
+        except (OSError, ValueError) as exc:
+            ok, message = False, "'{}' NOT sent: {}".format(request["command"], awg_error_text(exc)
+                                                           if isinstance(exc, OSError) else exc)
+        try:
+            self.log.write(epoch, None, True, "", "monitor {} '{}' ({}){}".format(
+                "sent" if ok else "could not send", request["command"], request.get("who", "?"),
+                "" if ok else ": " + message))
+        except OSError:
+            pass
+        self.out_queue.put(("sent", {"ok": ok, "message": message, "command": request["command"],
+                                     "epoch": epoch}))
+
+    def run(self):
+        next_poll = 0.0
+        try:
+            while not self.stop_event.is_set():
+                while True:
+                    try:
+                        request = self.controls.requests.get_nowait()
+                    except queue.Empty:
+                        break
+                    self.send(request)
+                    next_poll = 0.0
+                self.controls.pending.clear()
+                if time.monotonic() >= next_poll or self.wake.is_set():
+                    self.wake.clear()
+                    self.poll()
+                    next_poll = time.monotonic() + AWG_POLL_S
+                self.wake.wait(max(0.05, min(AWG_POLL_S, next_poll - time.monotonic())))
+        finally:
+            self.log.close()
+
+
+# ==========================================================================
 # Log housekeeping: gzip closed CSV files after COMPRESS_AFTER_DAYS, delete
 # CSV files (plain or gzipped) older than DELETE_AFTER_DAYS. Age is the time
 # of the file's last write. Only files that match the monitor's own log-name
@@ -1819,6 +2094,7 @@ LOG_FILE_PATTERNS = (
     (MAS_LOG_SUBDIR + "/*", re.compile(r"^[A-Za-z0-9_.-]+_\d{4}-\d\d-\d\d_\d{6}\.csv(\.gz)?$")),
     (LS_LOG_SUBDIR, re.compile(r"^lakeshore336_\d{8}T\d{6}_\d{6}Z(_fast)?\.csv(\.gz)?$")),
     (AMI_LOG_SUBDIR, re.compile(r"^ami1700_\d{4}-\d\d-\d\d_\d{6}\.csv(\.gz)?$")),
+    (AWG_LOG_SUBDIR, re.compile(r"^awg_\d{4}-\d\d-\d\d_\d{6}\.csv(\.gz)?$")),
 )
 
 
@@ -2714,6 +2990,15 @@ class MasPanel:
 AMI_COLOR = "#0f7f8c"
 
 
+LINK_BLUE = "#1d5fbf"
+
+
+def open_in_browser(url):
+    """webbrowser.open can wait for the browser on some systems: start it from a thread."""
+    import webbrowser
+    threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+
+
 class AmiPanel:
 
     def __init__(self, app, readouts, column, control_parent):
@@ -2749,6 +3034,17 @@ class AmiPanel:
         frame = tk.LabelFrame(control_parent, text=" LN2 autofill (AMI 1700, {}) ".format(self.cfg["ip"]),
                               font=(UI_FONT, 10, "bold"), fg=INK, bg=PANEL_BG, padx=8, pady=0)
         frame.pack(fill="x", padx=10, pady=(0, 4))
+        # The address is a link to the AMI web page: M-AUTOFILL / M-OPEN/CLOSE can only be switched there.
+        title = tk.Frame(frame, bg=PANEL_BG)
+        tk.Label(title, text=" LN2 autofill (AMI 1700, ", font=(UI_FONT, 10, "bold"), fg=INK,
+                 bg=PANEL_BG).pack(side="left")
+        link = tk.Label(title, text=self.cfg["ip"], font=(UI_FONT, 10, "bold underline"), fg=LINK_BLUE,
+                        bg=PANEL_BG, cursor="hand2")
+        link.pack(side="left")
+        link.bind("<Button-1>", lambda event: self.open_web_page())
+        tk.Label(title, text=")   click the address for its web page (autofill mode) ", font=(UI_FONT, 9), fg=MUTED,
+                 bg=PANEL_BG).pack(side="left")
+        frame.configure(labelwidget=title)
         row = tk.Frame(frame, bg=PANEL_BG)
         row.pack(fill="x")
         self.box_images = make_checkbox_images(frame)
@@ -2894,6 +3190,11 @@ class AmiPanel:
         if not self.syncing:
             self.controls.touch()
 
+    def open_web_page(self):
+        url = "http://{}/".format(self.cfg["ip"])
+        open_in_browser(url)
+        self.message("opening {} in the web browser (autofill mode M-AUTOFILL / M-OPEN/CLOSE is set there)".format(url))
+
     def toggle_control(self):
         enabled = bool(self.control_var.get())
         self.controls.set_enabled(enabled)
@@ -3036,8 +3337,357 @@ class AmiPanel:
 
 
 # ==========================================================================
+# AMC 527 GHz source panel (above the Lake Shore panel)
+# ==========================================================================
+
+AWG_ON_COLOR = "#c2410c"        # microwaves on
+AWG_UNKNOWN_COLOR = "#b26a00"
+
+
+class AwgPanel:
+    """Status of the 527 GHz source as the AWG server reports it, every AWG_POLL_S s, and two
+    actions behind the Control switch (locks after CONTROL_IDLE_SECONDS without edits): CW at a
+    frequency and drive voltage (with a confirmation; not while a DNP run is in progress), and
+    Stop (a confirmation only while a DNP run is in progress). Each command is sent once and
+    read back from the server's status."""
+
+    def __init__(self, app, parent):
+        self.app = app
+        self.cfg = dict(app.args.awg)
+        self.controls = ControlState()
+        self.queue = queue.Queue()
+        self.latest = None
+        self.awaiting = None             # command sent, not yet reported back by the server
+        self._editable = None
+        self.cal = load_awg_power_cal()
+        self.address_note = ""
+        if not self.cfg["host"]:
+            host, port = awg_address_from_cmd_file()
+            if host:
+                self.cfg["host"] = host
+                if port:
+                    self.cfg["port"] = port
+                self.address_note = "address from {}".format(AWG_CMD_FILE)
+
+        self.frame = tk.Frame(parent, relief="groove", borderwidth=2, bg=PANEL_BG)
+        banner = tk.Frame(self.frame, bg=INK, padx=10, pady=3)
+        banner.pack(fill="x")
+        tk.Label(banner, text="AMC 527 GHz SOURCE", font=(UI_FONT, 15, "bold"), fg="white", bg=INK).pack(side="left")
+        tk.Label(banner, text="  AWG server {}:{} (status :{}){}".format(
+            self.cfg["host"] or "?", self.cfg["port"], self.cfg["status_port"],
+            "  · " + self.address_note if self.address_note else ""),
+            font=(UI_FONT, 9), fg="#c9d4e2", bg=INK).pack(side="left", pady=(3, 0))
+
+        row = tk.Frame(self.frame, bg=PANEL_BG, padx=10, pady=2)
+        row.pack(fill="x")
+        self.badge = tk.Label(row, text="---", font=(UI_FONT, 20, "bold"), fg=MUTED, bg=PANEL_BG, width=10, anchor="w")
+        self.badge.pack(side="left")
+        info = tk.Frame(row, bg=PANEL_BG)
+        info.pack(side="left", fill="x", expand=True)
+        self.detail = tk.Label(info, text="connecting ...", font=(UI_FONT, 12, "bold"), fg=INK, bg=PANEL_BG,
+                               anchor="w", width=1)
+        self.detail.pack(fill="x")
+        self.sub = tk.Label(info, text="", font=(UI_FONT, 9), fg=MUTED, bg=PANEL_BG, anchor="w", width=1)
+        self.sub.pack(fill="x")
+        self.run_label = tk.Label(info, text="", font=(UI_FONT, 10, "bold"), fg=AWG_UNKNOWN_COLOR, bg=PANEL_BG,
+                                  anchor="w", width=1)
+        self.run_label.pack(fill="x")
+
+        ctl = tk.Frame(self.frame, bg=PANEL_BG, padx=10)
+        ctl.pack(fill="x")
+        self.box_images = make_checkbox_images(self.frame)
+        self.control_var = tk.BooleanVar(master=self.frame, value=False)
+        self.control_toggle = tk.Checkbutton(
+            ctl, text="  Control", variable=self.control_var, command=self.toggle_control,
+            image=self.box_images[0], selectimage=self.box_images[1], compound="left", indicatoron=False,
+            font=(UI_FONT, 12, "bold"), fg=INK, bg=PANEL_BG, activebackground=PANEL_BG, activeforeground=INK,
+            selectcolor=PANEL_BG, relief="flat", offrelief="flat", overrelief="flat", borderwidth=0,
+            highlightthickness=0, cursor="hand2")
+        self.control_toggle.pack(side="left")
+        self.lock_label = tk.Label(ctl, text="Locked", font=(UI_FONT, 10), fg=MUTED, bg=PANEL_BG, width=12, anchor="w")
+        self.lock_label.pack(side="left", padx=(8, 0))
+        self.fields = {}
+        for key, title, width in (("freq", "CW (GHz)", 9), ("amp", "Drive (V)", 6)):
+            tk.Label(ctl, text=title, font=(UI_FONT, 10), fg=MUTED, bg=PANEL_BG).pack(side="left", padx=(10, 4))
+            field = Field(ctl, width, on_activity=self.field_activity, on_change=lambda text: self.field_activity())
+            field.set_active(False)
+            field.entry.pack(side="left")
+            self.fields[key] = field
+        self.cw_button = tk.Button(ctl, text="CW on", font=(UI_FONT, 11, "bold"), width=7, state="disabled",
+                                   bg=DISABLED_BG, command=self.cw_clicked)
+        self.cw_button.pack(side="left", padx=(12, 0))
+        self.stop_button = tk.Button(ctl, text="STOP", font=(UI_FONT, 11, "bold"), width=7, state="disabled",
+                                     bg=ALL_OFF_DIM, fg="white", activebackground=ALL_OFF_PRESSED,
+                                     activeforeground="white", disabledforeground="#f7dcda", command=self.stop_clicked)
+        self.stop_button.pack(side="left", padx=(24, 0))
+        self.note = tk.Label(self.frame, text="Control off · CW {:g}-{:g} GHz, drive up to {:g} V · locks after {} s "
+                             "without edits".format(self.cfg["cw_min_ghz"], self.cfg["cw_max_ghz"],
+                                                    self.cfg["max_amp_v"], CONTROL_IDLE_SECONDS),
+                             anchor="w", font=(UI_FONT, 9), fg=MUTED, bg=PANEL_BG, padx=10, width=1)
+        self.note.pack(fill="x", pady=(0, 2))
+
+        self.poller = None
+        if self.cfg["host"]:
+            self.poller = AwgPoller(self.cfg, Path(app.args.base_dir) / AWG_LOG_SUBDIR, self.queue, self.controls)
+            self.poller.start()
+            print("AMC 527: status of {}:{} every {:g} s, changes logged into {}".format(
+                self.cfg["host"], self.cfg["status_port"], AWG_POLL_S, Path(app.args.base_dir) / AWG_LOG_SUBDIR),
+                file=sys.stderr)
+        else:
+            self.detail.configure(text="AWG server address not set", fg=ERROR_RED)
+            self.sub.configure(text="set host in an [AMC527] section of dnp_monitor.conf (or HOST in {})".format(
+                AWG_CMD_FILE))
+
+    def stop(self):
+        self.controls.set_enabled(False)
+        if self.poller is not None:
+            self.poller.stop()
+
+    # ---- periodic -------------------------------------------------------------------
+
+    def tick(self):
+        while True:
+            try:
+                kind, payload = self.queue.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "reading":
+                self.latest = payload
+            elif kind == "sent":
+                if payload["ok"] and self.awaiting is not None and not self.awaiting["readback"]:
+                    self.awaiting = None
+                    self.message("sent '{}' to the AWG server; no status port, so not read back".format(
+                        payload["command"]), error=True)
+                elif payload["ok"]:
+                    self.awaiting = dict(self.awaiting or {}, sent=payload["epoch"])
+                    self.message(payload["message"])
+                else:
+                    self.awaiting = None
+                    self.message(payload["message"], error=True)
+        self.check_readback()
+        self.expire()
+        self.update_readout()
+        self.refresh_controls()
+
+    def status(self):
+        """The last status if it is fresh, else None."""
+        latest = self.latest
+        if latest is None or latest["status"] is None or time.time() - latest["epoch"] > 5 * AWG_POLL_S + 3:
+            return None
+        return latest["status"]
+
+    def run(self):
+        return self.latest["run"] if self.latest is not None else None
+
+    def check_readback(self):
+        aw = self.awaiting
+        if aw is None:
+            return
+        status = self.status()
+        if status is not None and status.get("command") == aw["command"] and status.get("since") != aw["since_before"]:
+            result = status.get("result", "?")
+            self.message("AWG server: '{}' {}".format(aw["command"], result), error=result != "done")
+            self.awaiting = None
+        elif time.time() - aw["t"] > AWG_READBACK_S:
+            self.message("'{}' was not reported back by the AWG server within {:.0f} s - check its window on the "
+                         "AWG PC".format(aw["command"], AWG_READBACK_S), error=True)
+            self.awaiting = None
+
+    def update_readout(self):
+        latest = self.latest
+        status = self.status()
+        run = self.run()
+        if run:
+            try:
+                end = datetime.fromtimestamp(float(run.get("expected_end"))).strftime("%H:%M")
+            except (TypeError, ValueError):
+                end = "?"
+            run_text = "DNP run in progress: {} {}, expnos {}-{}, ends ~{}. CW is off; Stop asks first.".format(
+                run.get("kind", "?"), run.get("label", "?"), run.get("first", "?"), run.get("last", "?"), end)
+        else:
+            run_text = ""
+        if self.run_label.cget("text") != run_text:
+            self.run_label.configure(text=run_text)
+        if latest is None:
+            return
+        if status is None:
+            badge, colour = "NO STATUS", ERROR_RED
+            detail = "AWG server status not readable: {}".format(latest["error"] or "no fresh reading")
+            sub = ("Is awg_dnp_server running on the AWG PC, in the version with the status port {}? "
+                   "Stop still sends 'stop' to port {}.".format(self.cfg["status_port"], self.cfg["port"]))
+        else:
+            output = status.get("output", "unknown")
+            mode = status.get("mode", "")
+            freq, amp = awg_number(status.get("freq_ghz")), awg_number(status.get("amp_v"))
+            if output == "on":
+                badge, colour = "MW ON", AWG_ON_COLOR
+                parts = [mode.upper()]
+                if isinstance(status.get("freq_ghz"), list) and len(status["freq_ghz"]) > 1:
+                    parts.append(" / ".join("{:.4f}".format(f) for f in status["freq_ghz"]) + " GHz")
+                elif freq is not None:
+                    parts.append("{:.4f} GHz".format(freq))
+                if amp is not None:
+                    power = awg_power_mw(self.cal, amp)
+                    parts.append("{:.3f} V".format(amp) + (" (~{:.0f} mW)".format(power) if power is not None else ""))
+                detail = "  ·  ".join(parts)
+            elif output == "off":
+                badge, colour, detail = "MW OFF", OK_GREEN, "AWG muted"
+            else:
+                badge, colour = "UNKNOWN", AWG_UNKNOWN_COLOR
+                detail = "output not known (server restarted, or a failed mute): send Stop or CW to set it"
+            result = status.get("result", "")
+            sub = "since {} · last command '{}' {}{}".format(
+                status.get("since", "?"), status.get("command", ""), result,
+                " from {}".format(status["from"]) if status.get("from") else "")
+            if result not in ("", "done") and not result.startswith("server started"):
+                colour_sub = ERROR_RED
+            else:
+                colour_sub = MUTED
+            if self.sub.cget("fg") != colour_sub:
+                self.sub.configure(fg=colour_sub)
+        if self.badge.cget("text") != badge or self.badge.cget("fg") != colour:
+            self.badge.configure(text=badge, fg=colour)
+        detail_colour = ERROR_RED if status is None else (AWG_ON_COLOR if badge == "MW ON" else INK)
+        if self.detail.cget("text") != detail or self.detail.cget("fg") != detail_colour:
+            self.detail.configure(text=detail, fg=detail_colour)
+        if self.sub.cget("text") != sub:
+            self.sub.configure(text=sub)
+            if status is None:
+                self.sub.configure(fg=MUTED)
+
+    # ---- control ---------------------------------------------------------------------
+
+    def message(self, text, error=False):
+        self.note.configure(text=text, fg=ERROR_RED if error else MUTED)
+
+    def field_activity(self):
+        self.controls.touch()
+
+    def toggle_control(self):
+        enabled = bool(self.control_var.get())
+        self.controls.set_enabled(enabled)
+        if enabled:
+            status = self.status() or {}
+            if status.get("mode") == "cw":
+                freq, amp = awg_number(status.get("freq_ghz")), awg_number(status.get("amp_v"))
+                if freq is not None:
+                    self.fields["freq"].set_val("{:.4f}".format(freq))
+                if amp is not None:
+                    self.fields["amp"].set_val("{:g}".format(amp))
+            self.message("Control on · CW on asks before it sends; Stop sends at once" if not self.run()
+                         else "Control on · a DNP run is in progress: CW is off; Stop asks first")
+        else:
+            self.message("Control off")
+        self.refresh_controls()
+
+    def expire(self):
+        if self.controls.enabled and self.controls.remaining() <= 0:
+            self.controls.set_enabled(False)
+            self.control_var.set(False)
+            self.message("Control locked after {} seconds without edits".format(CONTROL_IDLE_SECONDS))
+        label = "Locks in {} s".format(math.ceil(self.controls.remaining())) if self.controls.enabled else "Locked"
+        if self.lock_label.cget("text") != label:
+            self.lock_label.configure(text=label)
+
+    def refresh_controls(self):
+        enabled = self.controls.enabled and self.awaiting is None and self.poller is not None
+        cw_ok = enabled and not self.run() and self.status() is not None
+        state = (cw_ok, enabled)
+        if state == self._editable:
+            return
+        self._editable = state
+        for field in self.fields.values():
+            field.set_active(cw_ok)
+        self.cw_button.configure(state="normal" if cw_ok else "disabled", bg="#dcecf8" if cw_ok else DISABLED_BG)
+        self.stop_button.configure(state="normal" if enabled else "disabled",
+                                   bg=ALL_OFF_RED if enabled else ALL_OFF_DIM)
+
+    def who(self):
+        import getpass
+        try:
+            user = getpass.getuser()
+        except Exception:
+            user = "?"
+        return "{}@{}".format(user, socket.gethostname())
+
+    def submit(self, command):
+        status = self.status() or {}
+        self.controls.touch()
+        self.controls.submit({"command": command, "who": self.who()})
+        self.awaiting = {"command": command, "since_before": status.get("since"), "t": time.time(),
+                         "readback": self.status() is not None}
+        self.refresh_controls()
+        self.poller.wake.set()
+        self.message("sending '{}' ...".format(command))
+
+    def cw_clicked(self):
+        try:
+            if not self.controls.enabled or self.awaiting is not None:
+                raise ValueError("Enable Control and wait for any command in progress")
+            if self.run() or dnp_active_run():
+                raise ValueError("A DNP run is in progress and controls the source: CW is not available")
+            status = self.status()
+            if status is None:
+                raise ValueError("No status from the AWG server: CW is not sent without a read-back")
+            try:
+                freq = float(self.fields["freq"].text)
+                amp = float(self.fields["amp"].text)
+            except ValueError:
+                raise ValueError("Enter the frequency in GHz and the drive in V")
+            if not self.cfg["cw_min_ghz"] <= freq <= self.cfg["cw_max_ghz"]:
+                raise ValueError("Frequency must be {:g}-{:g} GHz".format(self.cfg["cw_min_ghz"], self.cfg["cw_max_ghz"]))
+            limit = min(self.cfg["max_amp_v"], AWG_HARD_MAX_V, awg_number(status.get("amp_max_v")) or AWG_HARD_MAX_V)
+            if not 0 < amp <= limit + 1e-9:
+                raise ValueError("Drive must be above 0 and at most {:g} V".format(limit))
+            command = "cw {:.4f} {:.3f}".format(freq, amp)
+            power = awg_power_mw(self.cal, amp)
+            self.controls.touch()
+            if not messagebox.askyesno(
+                    "Microwaves on?",
+                    "Switch the microwaves ON?\n\nCW at {:.4f} GHz, drive {:.3f} V{}.\n\nThe AWG server is sent "
+                    "'{}'. The source stays on until Stop (or the next DNP run).".format(
+                        freq, amp, " (about {:.0f} mW)".format(power) if power is not None else "", command),
+                    icon="warning", default="no", parent=self.app.root):
+                self.message("CW not sent")
+                return
+            self.submit(command)
+        except ValueError as exc:
+            self.message(str(exc), error=True)
+
+    def stop_clicked(self):
+        try:
+            if not self.controls.enabled or self.awaiting is not None:
+                raise ValueError("Enable Control and wait for any command in progress")
+            run = self.run() or dnp_active_run()
+            if run and not messagebox.askyesno(
+                    "Stop the microwaves during a run?",
+                    "The DNP run {} {} is in progress and controls the source.\n\nStopping the microwaves now "
+                    "spoils its ON records; the run itself goes on. To end the run, use ABORT RUN in its "
+                    "viewer instead.\n\nSend 'stop' anyway?".format(run.get("kind", ""), run.get("label", "")),
+                    icon="warning", default="no", parent=self.app.root):
+                self.message("Stop not sent")
+                return
+            self.submit("stop")
+        except ValueError as exc:
+            self.message(str(exc), error=True)
+
+
+# ==========================================================================
 # Lake Shore panel
 # ==========================================================================
+
+def lakeshore_hint(error):
+    """What to do about a connection error. 'Connection reset by peer' (errno 104) was seen after
+    bruk800wb froze and restarted: the 336 accepted connections and dropped them at once, until
+    it was power-cycled."""
+    if "Errno 104" in error or "ConnectionReset" in error or "reset by peer" in error:
+        return "\nThe 336 drops connections: close other programs using it; if it goes on, power-cycle the 336."
+    if "Errno 111" in error or "ConnectionRefused" in error:
+        return "\nThe 336 refuses connections: check that it is on and that its Ethernet interface is enabled."
+    if "timed out" in error or "Errno 113" in error or "No route" in error:
+        return "\nNo answer from the 336: check that it is on and its network cable."
+    return ""
+
 
 class LakeShorePanel:
 
@@ -3346,7 +3996,7 @@ class LakeShorePanel:
         if row is None:
             return
         if row.get("error"):
-            badge, badge_bg, text, colour = "ERROR", ERROR_RED, row["error"], ERROR_RED
+            badge, badge_bg, text, colour = "ERROR", ERROR_RED, row["error"] + lakeshore_hint(row["error"]), ERROR_RED
         elif not fresh:
             badge, badge_bg, text, colour = "STALE", ERROR_RED, "no fresh reading", ERROR_RED
         else:
@@ -3707,6 +4357,7 @@ class MonitorApp:
                   bg="white", fg=INK, activebackground="#e4ebf4", relief="flat", bd=0, padx=8, pady=0,
                   highlightthickness=1, highlightbackground="#c9d4e2", cursor="hand2").pack(side="left", padx=(12, 0))
         self.compact = None
+        self.instance = False
         self.compact_links = []
         self.compact_position = None
         self.keep_on_top = tk.BooleanVar(master=root, value=True)
@@ -3737,8 +4388,13 @@ class MonitorApp:
             left.rowconfigure(row, weight=1, uniform="mas")
             self.mas.append(panel)
 
-        self.ls = LakeShorePanel(self, body)
-        self.ls.frame.grid(row=0, column=1, sticky="nsew", padx=(3, 0))
+        right = tk.Frame(body, bg=PANEL_BG)
+        right.grid(row=0, column=1, sticky="nsew", padx=(3, 0))
+        self.awg = AwgPanel(self, right) if args.awg["enabled"] else None
+        if self.awg is not None:
+            self.awg.frame.pack(fill="x", pady=(0, 3))
+        self.ls = LakeShorePanel(self, right)
+        self.ls.frame.pack(fill="both", expand=True)
         self.ami = self.ls.ami
         self.plots = [panel.plot for panel in self.mas] + [self.ls.plot]
         if load_theme():
@@ -3879,6 +4535,18 @@ class MonitorApp:
             state = tk.Label(body, text="", bg="white", fg=MUTED, font=small, anchor="e", width=24)
             state.grid(row=row + 1, column=0, columnspan=3, sticky="e", pady=(0, 2))
             links.append(self._ln2_state(state))
+            row += 2
+        if self.awg is not None:
+            tk.Frame(body, bg="#c9d4e2", height=1).grid(row=row, column=0, columnspan=3, sticky="ew", pady=(6, 4))
+            row += 1
+            tk.Label(body, text="527 GHz", bg="white", fg=MUTED, font=small, anchor="w").grid(row=row, column=0,
+                                                                                           sticky="w")
+            value = tk.Label(body, text="---", bg="white", font=value_font, anchor="e", width=10)
+            value.grid(row=row, column=1, sticky="e")
+            links.append(self._link(value, self.awg.badge))
+            detail = tk.Label(body, text="", bg="white", fg=MUTED, font=small, anchor="e", width=24)
+            detail.grid(row=row + 1, column=0, columnspan=3, sticky="e", pady=(0, 2))
+            links.append(self._link(detail, self.awg.detail, text=lambda t: t if len(t) < 48 else t[:46] + "..."))
 
         if THEME["dark"]:                  # made with light-mode colours
             recolor_widgets(window, True)
@@ -3917,6 +4585,13 @@ class MonitorApp:
         self.root.deiconify()
         self.root.lift()
 
+    def bring_to_front(self):
+        """Another start on this screen: show this window instead (the compact one if it is open)."""
+        if self.compact is not None:
+            bring_to_front(self.compact, self.keep_on_top.get())
+        else:
+            bring_to_front(self.root)
+
     def _tick(self):
         if self.closing:
             return
@@ -3924,10 +4599,13 @@ class MonitorApp:
         new = self.ls.tick() or new
         if self.ami is not None:
             self.ami.tick()
+        if self.awg is not None:
+            self.awg.tick()
         for plot in self.plots:
             plot.tick()
         if self.compact is not None:
             self.sync_compact()
+        serve_instance(self.instance, self.bring_to_front)
         now = time.monotonic()
         long = self.force_long or now - self.last_long >= LONG_REDRAW_S
         short = long or self.force_short or (new and now - self.last_short >= SHORT_REDRAW_S)
@@ -3952,6 +4630,8 @@ class MonitorApp:
         self.ls.stop()
         if self.ami is not None:
             self.ami.stop()
+        if self.awg is not None:
+            self.awg.stop()
         for panel in self.mas:
             panel.stop()
         self.ls.thread.join(timeout=self.args.timeout + 3)
@@ -3959,11 +4639,88 @@ class MonitorApp:
             panel.poller.join(timeout=2 * MAS_REQUEST_TIMEOUT_S + 2)   # includes the logout
         if self.ami is not None:
             self.ami.poller.join(timeout=12)
+        if self.awg is not None and self.awg.poller is not None:
+            self.awg.poller.join(timeout=2 * AWG_STATUS_TIMEOUT_S + 12)
         if self.lock_handle is not None:
             self.lock_handle.close()
             self.lock_handle = None
         print("Stopped.", file=sys.stderr)
         self.root.destroy()
+
+
+# ==========================================================================
+# One window per screen (the same code is in dnp_logviewer.py)
+# ==========================================================================
+
+def display_name():
+    display = os.environ.get("DISPLAY", "")
+    return display[:-2] if display.endswith(".0") else display
+
+
+def instance_address(name):
+    """Linux abstract socket, one per program, user and X display; the kernel frees it when the
+    program ends, so a crash leaves nothing behind."""
+    return "\0dnp_{}:{}:{}".format(name, os.getuid(), display_name())
+
+
+def claim_instance(name):
+    """A listening socket if no copy of <name> is open on this screen, else None."""
+    if not sys.platform.startswith("linux") or not hasattr(socket, "AF_UNIX"):
+        return False                 # no check possible here: always the first copy
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        server.bind(instance_address(name))
+    except OSError:
+        server.close()
+        return None
+    server.listen(4)
+    server.setblocking(False)
+    return server
+
+
+def raise_running_copy(name, timeout=15.0):
+    """Ask the copy of <name> open on this screen to come to the front; True if it answered."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(timeout)
+            client.connect(instance_address(name))
+            client.sendall(b"raise\n")
+            return client.recv(16).startswith(b"ok")
+    except OSError:
+        return False
+
+
+def serve_instance(server, on_raise):
+    """Answer pending 'raise' requests (called from the Tk loop; never blocks for long)."""
+    if not server:
+        return
+    while True:
+        try:
+            conn, _ = server.accept()
+        except (BlockingIOError, InterruptedError):
+            return
+        except OSError:
+            return
+        try:
+            conn.settimeout(1.0)
+            if conn.recv(16).startswith(b"raise"):
+                on_raise()
+                conn.sendall(b"ok\n")
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+
+def bring_to_front(window, keep_on_top=False):
+    try:
+        window.deiconify()
+        window.lift()
+        window.attributes("-topmost", True)
+        window.after(400, lambda: window.attributes("-topmost", bool(keep_on_top)))
+        window.focus_force()
+    except tk.TclError:
+        pass
 
 
 # ==========================================================================
@@ -3980,7 +4737,8 @@ def acquire_lock(base_dir):
         return None, owner
     handle.seek(0)
     handle.truncate()
-    handle.write("pid {} started {}\n".format(os.getpid(), datetime.now().isoformat(timespec="seconds")))
+    handle.write("pid {} on {} display {} started {}\n".format(
+        os.getpid(), socket.gethostname(), display_name() or "?", datetime.now().isoformat(timespec="seconds")))
     handle.flush()
     return handle, ""
 
@@ -4005,7 +4763,7 @@ def main():
     args = parse_args()
     root = tk.Tk()
     try:
-        args.mas, lakeshore, args.ami, created, ami_added = load_config(args.config)
+        args.mas, lakeshore, args.ami, created, ami_added, args.awg = load_config(args.config)
     except ConfigError as error:
         print("Configuration error: {}".format(error), file=sys.stderr)
         root.withdraw()
@@ -4019,6 +4777,13 @@ def main():
     elif ami_added:
         print("Added an [AMI1700] section to {}".format(args.config), file=sys.stderr)
 
+    instance = claim_instance("monitor")
+    if instance is None:
+        root.destroy()
+        if raise_running_copy("monitor"):
+            print("The DNP monitor is already open on this screen: brought it to the front.", file=sys.stderr)
+            return 0
+        root = tk.Tk()
     lock_handle, owner = acquire_lock(args.base_dir)
     if lock_handle is None:
         root.withdraw()
@@ -4028,6 +4793,7 @@ def main():
         root.destroy()
         return 1
     app = MonitorApp(root, args, lock_handle)
+    app.instance = instance
 
     def on_signal(signum, frame):
         root.after(0, app.close)

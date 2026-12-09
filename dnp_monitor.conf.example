@@ -34,3 +34,19 @@ port = 7777
 ip = 192.0.2.30
 poll_seconds = 60
 enabled = yes
+
+[AMC527]
+# The 527 GHz source, through the AWG server on the AWG PC (awg_dnp_server.m).
+# host empty: use HOST and PORT from /opt/dnptools/awg_cmd.py.
+#   port          command port of the server (1234)
+#   status_port   read-only status port (1235); needs the server version with it
+#   cw_min_ghz, cw_max_ghz   frequencies the CW button accepts
+#   max_amp_v     largest drive voltage the CW button accepts (at most 0.4)
+#   enabled = no  hides the panel
+host =
+port = 1234
+status_port = 1235
+cw_min_ghz = 525
+cw_max_ghz = 530
+max_amp_v = 0.4
+enabled = yes
