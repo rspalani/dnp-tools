@@ -185,8 +185,15 @@ polarization and D1 is the build-up time.
    - `SERIES`: the records of each set: `"on"` (microwaves at `FREQ`), `"off"`,
      `"interleaved"` (ON and OFF at each D1, back to back; only where the OFF
      signal can be measured at every D1), `"on_then_off"`, or `"off_then_on"`.
-   - `FREQ` (GHz) and `POWER`: the AWG's `cw` command, sent before each ON
-     record (`stop` is sent before each OFF record). The example files have
+   - `FREQ` (GHz) and `POWER`: the AWG's `cw` command, sent before an ON
+     record (`stop` is sent before each OFF record). An ON record that follows
+     an ON record with the same `cw` does not send it again ("still on; not
+     sent again" in the log): re-sending makes the AWG load the waveform again,
+     which interrupts its output for about 1 s, and every send is one more
+     connection that can fail. If STOP (or CW) was pressed in the DNP monitor in
+     the meantime, the monitor has written `/opt/nmrdata/dnp_awg_touched` and the
+     next ON record sends `cw` again. A command sent to the AWG any other way
+     during a run (e.g. `awg_cmd.py` by hand) is not noticed. The example files have
      `FREQ = None`, so that a run cannot start before a frequency is chosen.
    - `D1_LIST`: the build-up times in s, acquired in the order written.
      `logspace(first, last, n)` gives `n` log-spaced values; about 0.05 to 5

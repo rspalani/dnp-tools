@@ -200,8 +200,10 @@ on the same screen brings the open window to the front; on another screen
     Not available while a DNP run is in progress, without a status reading, or
     while the SFP is down.
   - **STOP** sends `stop` at once; while a DNP run is in progress it asks first
-    (stopping the source spoils the run's ON records; ABORT RUN in the viewer
-    ends the run).
+    (stopping the source spoils the ON record being acquired; the run sends
+    `cw` again for its next ON record, because the monitor writes
+    `/opt/nmrdata/dnp_awg_touched` before each command it sends; ABORT RUN in
+    the viewer ends the run).
 
   Each command is sent once and read back from the server's status (up to 60 s);
   the result is shown under the buttons. Both buttons are greyed out while a

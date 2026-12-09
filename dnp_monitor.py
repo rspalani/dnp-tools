@@ -193,6 +193,8 @@ AWG_DOWN_AFTER_S = 5.0                             # no reply this long: show NO
 AWG_READBACK_S = 60.0                              # a command not reported back by then is flagged
 AWG_HISTORY_N = 4                                  # commands shown in the "Recent commands" box
 DNP_ACTIVE_PATH = "/opt/nmrdata/dnp_active.json"   # the DNP run in progress (dnp_core.py)
+AWG_TOUCHED_PATH = "/opt/nmrdata/dnp_awg_touched"  # written before each command sent from here: a
+                                                   # run then re-sends its next cw (dnp_core.py)
 DNP_ACTIVE_STALE_S = 600
 AWG_CSV_COLUMNS = ["time_local", "unix_time", "host", "reachable", "output", "mode", "freq_ghz", "amp_v",
                    "command", "result", "since", "from", "awg_link", "dnp_run", "event"]
@@ -2056,6 +2058,17 @@ class AwgLog:
             self.handle = None
 
 
+def mark_awg_touched(command, who):
+    """Tell a DNP run that the AWG was commanded from outside it: a run skips a cw identical to
+    its last one only if this file is older than that cw (dnp_core.py)."""
+    try:
+        with open(AWG_TOUCHED_PATH, "w") as handle:
+            handle.write("{} {} {}\n".format(datetime.now().isoformat(timespec="seconds"), who, command))
+    except OSError as exc:
+        print("AMC 527: could not write {} ({}); a DNP run may not re-send its cw after this '{}'".format(
+            AWG_TOUCHED_PATH, exc, command), file=sys.stderr)
+
+
 class AwgPoller(threading.Thread):
     """Reads the AWG server's status every AWG_POLL_S s, logs changes, and sends the commands
     queued by the panel (only while its Control is on; never retried)."""
@@ -2121,6 +2134,7 @@ class AwgPoller(threading.Thread):
         epoch = time.time()
         try:
             self.controls.check(request)
+            mark_awg_touched(request["command"], request.get("who", "?"))
             send_awg_command(self.cfg["host"], self.cfg["port"], request["command"])
             ok, message = True, "sent '{}'; waiting for the AWG server to report it".format(request["command"])
         except (OSError, ValueError) as exc:
@@ -3872,8 +3886,9 @@ class AwgPanel:
             if run and not messagebox.askyesno(
                     "Stop the microwaves during a run?",
                     "The DNP run {} {} is in progress and controls the source.\n\nStopping the microwaves now "
-                    "spoils its ON records; the run itself goes on. To end the run, use ABORT RUN in its "
-                    "viewer instead.\n\nSend 'stop' anyway?".format(run.get("kind", ""), run.get("label", "")),
+                    "spoils the ON record being acquired; the run goes on and switches CW on again for "
+                    "its next ON record. To end the run, use ABORT RUN in its viewer instead.\n\n"
+                    "Send 'stop' anyway?".format(run.get("kind", ""), run.get("label", "")),
                     icon="warning", default="no", parent=self.app.root):
                 self.message("Stop not sent")
                 return
