@@ -207,6 +207,9 @@ on the same screen brings the open window to the front; on another screen
   was power-cycled.
 - **AMI 1700 web page**: the address in the LN2 autofill frame is a link; it opens
   the instrument's web page, where AUTOFILL / M-OPEN / M-CLOSE are switched.
+- **MAS3 web pages**: the address in each MAS3 panel's title bar is a link to
+  that controller's own Bruker web page. That page is the full Bruker
+  interface (it can change settings); the monitor itself stays read-only.
 - **MAS3 is read-only**: the spin rate comes from `/DeviceStatus.html`, the
   pressures from reading the Manual Rotation page with a login session. The
   program only submits the login and logout forms, never a Manual Rotation form.

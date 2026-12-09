@@ -2846,8 +2846,13 @@ class MasPanel:
         banner.pack(fill="x")
         tk.Label(banner, text="MAS:  " + name, font=(UI_FONT, 15, "bold"), fg="white",
                  bg=self.color).pack(side="left")
+        # The address is a link to the controller's own Bruker web page (opens in the web browser)
+        link = tk.Label(banner, text=cfg["ip"], font=(UI_FONT, 10, "underline"), fg="white", bg=self.color,
+                        cursor="hand2")
+        link.pack(side="left", padx=(14, 0))
+        link.bind("<Button-1>", lambda event: open_in_browser("http://{}/".format(self.cfg["ip"])))
         self.banner_detail = tk.Label(banner, font=(UI_FONT, 9), fg="white", bg=self.color, anchor="e", width=1,
-                                      text="IP {}    log folder: {}".format(cfg["ip"], self.folder))
+                                      text="log folder: {}".format(self.folder))
         self.banner_detail.pack(side="right", fill="x", expand=True, padx=(12, 0))
 
         readout = tk.Frame(self.frame, padx=8, pady=4, bg=PANEL_BG)
@@ -2928,7 +2933,7 @@ class MasPanel:
                              else "no 24 h history at start-up")
         if foreign:
             self.history_note += " (WARNING: skipped {} rows of another controller)".format(foreign)
-        self.banner_detail.configure(text="IP {}    {}".format(cfg["ip"], self.history_note))
+        self.banner_detail.configure(text=self.history_note)
 
         self.poller = MasPoller(name, cfg, self.folder, self.queue)
         self.poller.start()
@@ -2952,8 +2957,7 @@ class MasPanel:
                 got_new = True
             elif kind == "file":
                 self.log_error = ""
-                self.banner_detail.configure(text="IP {}    log: {}    {}".format(
-                    self.cfg["ip"], Path(payload).name, self.history_note))
+                self.banner_detail.configure(text="log: {}    {}".format(Path(payload).name, self.history_note))
             elif kind == "log_error":
                 self.log_error = payload
         self._update_readout()
