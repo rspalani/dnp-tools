@@ -83,8 +83,11 @@ ends with '# end: stopped: interrupted ...'.
 Build-up runs (TopSpin script bu.py): 'bu p1' runs bu_p1.py from the same
 folder, 'bu' alone lists the bu_*.py files, and bu_template.py is the
 template. A build-up run acquires one record per build-up time D1, either at
-one mm-wave frequency (FREQ and POWER; 'cw' is sent to the AWG before each ON
-record) or with the microwaves off ('stop' before each OFF record). The pulse
+one mm-wave frequency (FREQ and POWER; 'cw' is sent to the AWG before an ON
+record, except when the previous command of the run was that same 'cw' and the
+DNP monitor has sent no AWG command since, so the source stays on without the
+AWG re-loading its waveform) or with the microwaves off ('stop' before each OFF
+record). The pulse
 program must saturate before D1, so that every scan starts from zero
 polarization. The settings that differ from a profile:
     D1_LIST      build-up times (s), acquired in the order written; logspace(first,
@@ -232,6 +235,9 @@ POWER_CAL_PATH  = DNPTOOLS + "/awg_power_cal.txt"   # drive voltage (mV) -> sour
 VERSION_PATH    = DNPTOOLS + "/VERSION"         # written by deploy/update.sh: the deployed commit
 MAX_AWG_VOLTAGE = 0.4                           # full drive: the largest second argument of 'cw'
 ACTIVE_PATH     = "/opt/nmrdata/dnp_active.json"   # the run in progress; its mtime is a heartbeat
+AWG_TOUCHED_PATH = "/opt/nmrdata/dnp_awg_touched"  # the DNP monitor writes it before each AWG command it
+                                                # sends; a run then sends its next command even if it is
+                                                # the same as its last one
 ACTIVE_STALE_S  = 600                           # an older heartbeat: no run in progress (TopSpin stopped)
 HEARTBEAT_S     = 30                            # the running script touches ACTIVE_PATH this often
 QUEUE_DIR       = "/opt/nmrdata/dnp_queue"      # queue.json and a copy of each queued settings file
@@ -2928,12 +2934,32 @@ def run_records(c, job, source):
             SLEEP(1)
             check_abort()
 
+    awg_last = {"cmd": None, "t": 0.0}   # the last command this run sent successfully
+
+    def awg_touched_since(t):
+        """True if the DNP monitor has sent the AWG a command since time t (or may have)."""
+        try:
+            return os.path.getmtime(AWG_TOUCHED_PATH) >= t - 1.0
+        except CATCH:
+            return False
+
     def awg(cmdstr):
-        """Send a command to the AWG, with retries. Returns True on success."""
+        """Send a command to the AWG, with retries. Returns True on success, "unchanged" (also
+        true) without sending when it is the same as this run's last command (not 'stop') and
+        the DNP monitor has sent nothing since: re-sending the same cw only makes the AWG
+        download the waveform again, which interrupts its output for about 1 s. Returns False
+        if every attempt failed."""
+        if cmdstr != "stop" and cmdstr == awg_last["cmd"] and not awg_touched_since(awg_last["t"]):
+            log("AWG: '%s' is still on (sent %s); not sent again"
+                % (cmdstr, time.strftime("%H:%M:%S", time.localtime(awg_last["t"]))))
+            return "unchanged"
+        awg_last["cmd"] = None
         for attempt in range(1, AWG_RETRIES + 1):
             log("AWG -> '%s'%s" % (cmdstr, "" if attempt == 1 else "  (attempt %d)" % attempt))
             try:
                 subprocess.check_call([AWG_PYTHON, AWG_CMD_PATH, cmdstr])
+                awg_last["cmd"] = cmdstr
+                awg_last["t"] = time.time()
                 return True
             except CATCH as ex:
                 log("AWG command failed: '%s'  [%s]" % (cmdstr, ex))
@@ -3006,9 +3032,13 @@ def run_records(c, job, source):
             if not awg('stop'):
                 raise RunAbort("could not send 'stop' to the AWG before the %s (expno %d)"
                                % (rec["what"], rec["expno"]))
-        elif not awg(rec["awg"]):
-            return None
-        wait(AWG_SETTLE)
+            wait(AWG_SETTLE)
+        else:
+            sent = awg(rec["awg"])
+            if not sent:
+                return None
+            if sent != "unchanged":
+                wait(AWG_SETTLE)
         new_record(rec["expno"], rec["ns"], rec["d1"], rec["title"])
         return acquire(rec["expno"], rec["ns"], rec["d1"], rec["what"])
     # ---- Viewer -------------------------------------------------------------------
