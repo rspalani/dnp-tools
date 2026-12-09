@@ -56,6 +56,16 @@ Window: profile, spectrum side, and controls
     intensity measure and processing, the OFF records and any warnings, one row
     each.
 
+    ABORT RUN (red, beside 'Live') appears only while this run is the one in
+    progress on this computer (/opt/nmrdata/dnp_active.json, kept fresh by
+    dnp_core.py). After a first confirmation it sends 'stop' to the AWG
+    (awg_cmd.py) and writes abort.request into the run folder; dnp_core.py stops
+    the acquisition in TopSpin within a second and writes the end line. A second
+    question then offers to move the run folder and its expnos to
+    <dataset>/dnp_trash/<time>_<run id>/ (deleted for good after 30 days; a
+    README.txt there says how to restore it). The status row also shows the next
+    queued run, or that the queue is paused.
+
     The spectrum side shows the latest record while 'Follow latest' is
     ticked. Choosing a record in its list ('Record'), clicking a point of the
     profile (or of the FID phase), or '< Prev' and 'Next >' (also Page Up and
@@ -292,6 +302,7 @@ plot.png keeps its layout: the profile and the latest spectrum (or FID start).
 """
 import argparse
 import csv
+import json
 import math
 import os
 import re
@@ -314,6 +325,186 @@ try:
     from tkinter import ttk
 except ImportError:          # no python3-tk: files only
     tk = ttk = tkfont = None
+
+
+# --------------------------------------------------------------------------
+# Run in progress, queue, ABORT, trash (the same files as dnp_core.py)
+# --------------------------------------------------------------------------
+ACTIVE_PATH    = "/opt/nmrdata/dnp_active.json"   # the run in progress (dnp_core.py)
+ACTIVE_STALE_S = 600                              # older heartbeat: not running
+QUEUE_PATH     = "/opt/nmrdata/dnp_queue/queue.json"
+INDEX_PATH     = "/opt/nmrdata/dnp_runs.tsv"
+ABORT_NAME     = "abort.request"                  # read by dnp_core.py every second
+ABORT_WAIT_S   = 120                              # how long to wait for dnp_core.py to confirm
+AWG_CMD_PATH   = "/opt/dnptools/awg_cmd.py"
+TRASH_SUBDIR   = "dnp_trash"
+TRASH_INDEX    = "/opt/nmrdata/dnp_trash.tsv"
+TRASH_DAYS     = 30
+
+
+def read_json(path, default):
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except Exception:
+        return default
+
+
+def active_here(runpath):
+    """The run in progress (from ACTIVE_PATH) if it is the run of runpath and its
+    heartbeat is fresh; else None. Only then can the run be aborted from here."""
+    try:
+        if time.time() - os.path.getmtime(ACTIVE_PATH) > ACTIVE_STALE_S:
+            return None
+    except OSError:
+        return None
+    act = read_json(ACTIVE_PATH, None)
+    if not isinstance(act, dict):
+        return None
+    try:
+        same = os.path.samefile(act.get("run_dir", ""), os.path.dirname(os.path.abspath(runpath)))
+    except OSError:
+        same = False
+    return act if same else None
+
+
+def queue_state():
+    q = read_json(QUEUE_PATH, {})
+    if not isinstance(q, dict):
+        q = {}
+    return q.get("entries") or [], bool(q.get("paused")), q.get("pause_reason", "")
+
+
+def queue_text():
+    """One line on the queue for the status row ('' if it is empty)."""
+    entries, paused, _ = queue_state()
+    if not entries:
+        return ""
+    e = entries[0]
+    nxt = "%s %s" % (e.get("cmd", "?"), e.get("label", "?"))
+    if paused:
+        return "queue PAUSED: %d run(s) waiting ('dnpq' in TopSpin resumes it)" % len(entries)
+    return "next in queue: %s%s" % (nxt, " (+%d more)" % (len(entries) - 1) if len(entries) > 1 else "")
+
+
+def who_am_i():
+    import getpass
+    import socket
+    try:
+        user = getpass.getuser()
+    except Exception:
+        user = "?"
+    return "%s@%s%s at %s" % (user, socket.gethostname(),
+                              (" " + os.environ["DISPLAY"]) if os.environ.get("DISPLAY") else "",
+                              time.strftime("%Y-%m-%d %H:%M:%S"))
+
+
+def send_awg_stop():
+    """Sends 'stop' to the AWG with awg_cmd.py. Returns (ok, text)."""
+    import subprocess
+    try:
+        p = subprocess.run([sys.executable, AWG_CMD_PATH, "stop"], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, timeout=30)
+        out = p.stdout.decode("utf-8", "replace").strip().splitlines()
+        return p.returncode == 0, (out[-2] if len(out) > 1 else (out[-1] if out else ""))
+    except Exception as ex:
+        return False, str(ex)
+
+
+def purge_trash():
+    """Deletes trashed runs older than TRASH_DAYS (listed in TRASH_INDEX); only folders
+    inside a dnp_trash folder are ever deleted. Same rule as dnp_core.py."""
+    try:
+        with open(TRASH_INDEX) as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return
+    keep, changed = [], False
+    for line in lines:
+        parts = line.split("\t")
+        if line.startswith("#") or len(parts) < 3:
+            keep.append(line)
+            continue
+        try:
+            t_trash = float(parts[0])
+        except ValueError:
+            keep.append(line)
+            continue
+        path = parts[2]
+        if not os.path.isdir(path):
+            changed = True
+            continue
+        if (time.time() - t_trash < TRASH_DAYS * 86400
+                or os.path.basename(os.path.dirname(os.path.normpath(path))) != TRASH_SUBDIR):
+            keep.append(line)
+            continue
+        try:
+            shutil.rmtree(path)
+            changed = True
+        except OSError:
+            keep.append(line)
+    if changed:
+        try:
+            with open(TRASH_INDEX, "w") as fh:
+                fh.write("\n".join(keep) + ("\n" if keep else ""))
+        except OSError:
+            pass
+
+
+def trash_run(runpath, first, last, who):
+    """Moves the run folder and the expnos first..last of its dataset into
+    <dataset>/dnp_trash/<time>_<run id>/ (a new folder every time, so names never clash),
+    with a README.txt on how to restore them. Returns (folder, expnos moved, purge date)."""
+    run_dir = os.path.dirname(os.path.abspath(runpath))
+    if os.path.basename(os.path.dirname(run_dir)) != "dnp_runs":
+        raise ValueError("%s is not a run folder in dnp_runs" % run_dir)
+    ds_root = os.path.dirname(os.path.dirname(run_dir))
+    run_id = os.path.basename(run_dir)
+    meta = read_run(runpath)[0]
+    base = os.path.join(ds_root, TRASH_SUBDIR, "%s_%s" % (time.strftime("%Y%m%d-%H%M%S"), run_id))
+    item, k = base, 2
+    while os.path.exists(item):
+        item, k = "%s_%d" % (base, k), k + 1
+    os.makedirs(os.path.join(item, "expnos"))
+    moved = []
+    for e in range(first, last + 1):
+        src = os.path.join(ds_root, str(e))
+        if os.path.isdir(src):
+            os.rename(src, os.path.join(item, "expnos", str(e)))
+            moved.append(e)
+    os.rename(run_dir, os.path.join(item, run_id))
+    t = time.time()
+    purge = time.strftime("%Y-%m-%d", time.localtime(t + TRASH_DAYS * 86400))
+    with open(os.path.join(item, "README.txt"), "w") as fh:
+        fh.write("Run %s, aborted and moved here from the viewer by %s.\n"
+                 "Expnos moved: %s (of %d-%d).\n"
+                 "Deleted for good on or after %s (%d days), by the next run or viewer that cleans the trash.\n\n"
+                 "To restore it before then:\n"
+                 "    mv '%s'/expnos/* '%s'/\n"
+                 "    mv '%s' '%s'/dnp_runs/\n"
+                 "    rm -r '%s'\n"
+                 % (run_id, who, ", ".join(str(e) for e in moved) or "none", first, last, purge, TRASH_DAYS,
+                    item, ds_root, os.path.join(item, run_id), ds_root, item))
+    try:
+        new = not os.path.exists(TRASH_INDEX)
+        with open(TRASH_INDEX, "a") as fh:
+            if new:
+                fh.write("# trashed_epoch\ttrashed\tfolder\trun_id\tby\n")
+            fh.write("%.0f\t%s\t%s\t%s\t%s\n" % (t, time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)),
+                                                 item, run_id, who.replace("\t", " ")))
+    except OSError:
+        pass
+    try:
+        with open(INDEX_PATH, "a") as fh:
+            fh.write("\t".join([time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)), "trash",
+                                "moved to %s; deleted after %s" % (item, purge), run_id,
+                                meta.get("label", ""), meta.get("sample", ""), ds_root,
+                                "%d-%d" % (first, last), item, who.split("@")[0],
+                                meta.get("type", "fs")]) + "\n")
+    except OSError:
+        pass
+    purge_trash()
+    return item, moved, purge
 
 
 # --------------------------------------------------------------------------
@@ -5188,6 +5379,12 @@ class MainWindow:
         self.dot_item = self.dot.create_oval(2, 2, 12, 12, fill=STATE_COLORS["running"], outline="")
         self.dot.pack(side=tk.LEFT)
         self.dot_bg = bg
+        # ABORT: shown only while this run is the one in progress on this computer
+        self.abort_button = tk.Button(st, text="ABORT RUN", font=(bold.cget("family"), 11, "bold"),
+                                      bg="#c0392b", fg="white", activebackground="#922b21",
+                                      activeforeground="white", relief=tk.RAISED, bd=2, padx=10,
+                                      command=self.on_abort)
+        self.abort_state = None          # None, "waiting" (for dnp_core.py), "done"
         ttk.Button(st, text="Refresh", width=8, command=self.manual_refresh).pack(side=tk.RIGHT)
         self.live_var = tk.IntVar(value=1)
         ttk.Checkbutton(st, text="Live (every %g s)" % self.args.interval, variable=self.live_var,
@@ -5338,8 +5535,14 @@ class MainWindow:
                 if self.p.show_phase != layout:
                     self.toolbar.update()          # new axes: clear the zoom history
                 self.canvas.draw_idle()
-                self.info.set(buildup_info(a, self.runpath) if a["buildup"] else
-                              decay_info(a, self.runpath) if a["decay"] else profile_info(a, self.runpath))
+                rows = (buildup_info(a, self.runpath) if a["buildup"] else
+                        decay_info(a, self.runpath) if a["decay"] else profile_info(a, self.runpath))
+                if a["meta"].get("queued"):
+                    rows = list(rows) + [("Queue", "started from the queue (queued %s)" % a["meta"]["queued"],
+                                          False)]
+                if a["meta"].get("queue_note"):
+                    rows = list(rows) + [("Queue", a["meta"]["queue_note"], True)]
+                self.info.set(rows)
                 self.last_sig = sig
             self.update_records(a)
             self.int_var.set(1 if self.analyzer.phase.get("show_integral") else 0)
@@ -5405,12 +5608,141 @@ class MainWindow:
                 detail += " · Live is off: not updated since %s" % time.strftime("%H:%M:%S", time.localtime(self.updated))
             else:
                 detail += " · updated %s" % time.strftime("%H:%M:%S", time.localtime(self.updated))
+        qt = queue_text()
+        if qt and (st["kind"] in ("running", "stale") or self.abort_state):
+            detail += " · " + qt
+        if self.abort_state == "waiting":
+            detail = "ABORT sent: waiting for TopSpin to stop the run ... · " + detail
         self.state = st
+        live = self.abort_state is None and st["kind"] in ("running", "stale") and active_here(self.runpath)
+        if live and not self.abort_button.winfo_manager():
+            self.abort_button.pack(side=tk.RIGHT, padx=(0, 12))
+        elif not live and self.abort_state is None and self.abort_button.winfo_manager():
+            self.abort_button.pack_forget()
         color = STATE_COLORS[st["kind"]]
         self.state_title.configure(text=st["title"], foreground=color if st["kind"] != "complete" else "#222222")
         self.state_detail.configure(text=detail, foreground=ERROR_FG if st["kind"] == "stopped" else "#222222")
         self.dot.itemconfigure(self.dot_item, fill=color)
         self.wrap_state()
+
+    # -- ABORT -----------------------------------------------------------------
+    def on_abort(self):
+        """First confirmation; then 'stop' to the AWG from here, and the abort request that
+        dnp_core.py picks up within a second (it stops the acquisition in TopSpin, sends
+        'stop' again, and writes the end line). The trash question follows once it has."""
+        from tkinter import messagebox
+        if self.abort_state is not None:
+            return
+        act = active_here(self.runpath)
+        if not act:
+            messagebox.showinfo("Nothing to abort", "This run is not in progress on this computer "
+                                "(it has ended, or TopSpin has not reported for a while).", parent=self.root)
+            self.show_state()
+            return
+        entries, paused, _ = queue_state()
+        text = ("Abort the %s run '%s' now?\n\n"
+                "The acquisition is stopped at once in TopSpin; the record being acquired is lost. "
+                "The microwaves are switched off (AWG 'stop').\n\n"
+                "Records already acquired are kept for now; the next question asks whether to "
+                "move them to the trash." % (act.get("kind", ""), act.get("label", "")))
+        if entries:
+            text += ("\n\n%d queued run(s) will not start: the queue pauses until it is resumed with "
+                     "'dnpq' in TopSpin." % len(entries))
+        if not messagebox.askyesno("Abort the run?", text, icon="warning", default="no", parent=self.root):
+            return
+        if not active_here(self.runpath):           # ended while the question was open
+            self.manual_refresh()
+            return
+        who = who_am_i()
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(self.runpath)), ABORT_NAME), "w") as fh:
+                fh.write("by %s\n" % who)
+        except OSError as ex:
+            messagebox.showerror("Abort failed", "Could not write the abort request:\n%s\n\n"
+                                 "Stop the run in TopSpin ('stop', then stop the script)." % ex,
+                                 parent=self.root)
+            return
+        self.abort_state, self.abort_who, self.abort_t0 = "waiting", who, time.time()
+        self.abort_awg = None
+        self.abort_button.configure(state=tk.DISABLED, text="ABORTING ...")
+        import threading
+
+        def awg_stop():
+            self.abort_awg = send_awg_stop()
+        threading.Thread(target=awg_stop, daemon=True).start()
+        self.show_state()
+        self.root.after(500, self.abort_poll)
+
+    def abort_poll(self):
+        try:
+            ended = read_run(self.runpath)[2]
+        except Exception:
+            ended = None
+        if ended is not None and self.abort_awg is not None:
+            self.abort_done(ended)
+            return
+        if time.time() - self.abort_t0 > ABORT_WAIT_S:
+            from tkinter import messagebox
+            self.abort_state = "done"
+            self.abort_button.configure(text="ABORT sent")
+            awg = self.abort_awg or (False, "no answer yet")
+            messagebox.showerror(
+                "TopSpin did not confirm",
+                "The acquisition script did not confirm the abort within %d s.\n\n"
+                "AWG 'stop' from the viewer: %s.\n\n"
+                "Check TopSpin: if an acquisition is still running, type 'stop' there and stop the "
+                "script. Nothing was moved to the trash." % (ABORT_WAIT_S, "sent" if awg[0] else
+                                                               "FAILED (%s) - CHECK THE SOURCE" % awg[1]),
+                parent=self.root)
+            self.show_state()
+            return
+        self.root.after(500, self.abort_poll)
+
+    def abort_done(self, ended):
+        """The run has ended: offer to move its data to the trash."""
+        from tkinter import messagebox
+        self.abort_state = "done"
+        self.abort_button.pack_forget()
+        self.manual_refresh()
+        awg_ok, awg_text = self.abort_awg
+        plan = run_plan(self.runpath)
+        awg_line = ("Microwaves: 'stop' sent." if awg_ok else
+                    "Microwaves: the viewer's 'stop' FAILED (%s); TopSpin's script sends one too - "
+                    "check the source." % awg_text)
+        if plan is None:
+            messagebox.showinfo("Run aborted", "The run is stopped (%s).\n%s" % (ended, awg_line),
+                                parent=self.root)
+            return
+        run_dir = os.path.dirname(os.path.abspath(self.runpath))
+        ds_root = os.path.dirname(os.path.dirname(run_dir))
+        n_exist = len([e for e in range(plan[0], plan[1] + 1) if os.path.isdir(os.path.join(ds_root, str(e)))])
+        purge = time.strftime("%Y-%m-%d", time.localtime(time.time() + TRASH_DAYS * 86400))
+        if not messagebox.askyesno(
+                "Move the data to the trash?",
+                "The run is stopped.\n%s\n\n"
+                "Move the data collected so far to the trash?\n\n"
+                "  - the run folder %s\n"
+                "  - expnos %d-%d of %s (%d exist)\n\n"
+                "They go to %s/%s/ and are deleted for good after %d days (on or after %s). "
+                "Until then they can be moved back.\n\n"
+                "No keeps everything where it is."
+                % (awg_line, os.path.basename(run_dir), plan[0], plan[1], ds_root, n_exist,
+                   ds_root, TRASH_SUBDIR, TRASH_DAYS, purge),
+                icon="warning", default="no", parent=self.root):
+            return
+        try:
+            item, moved, purge = trash_run(self.runpath, plan[0], plan[1], self.abort_who)
+        except Exception as ex:
+            messagebox.showerror("Not moved", "The data could not be moved to the trash:\n%s\n\n"
+                                 "Some of it may have been moved already; see %s/%s."
+                                 % (ex, ds_root, TRASH_SUBDIR), parent=self.root)
+            return
+        messagebox.showinfo("Moved to the trash",
+                            "Moved to the trash:\n%s\n(the run folder and %d expno(s)).\n\n"
+                            "It will be deleted for good on or after %s.\n"
+                            "README.txt in that folder says how to restore it.\n\n"
+                            "This window closes now." % (item, len(moved), purge), parent=self.root)
+        self.close()
 
     def wrap_state(self):
         """Wraps the detail of the status row to the room left by the other widgets."""

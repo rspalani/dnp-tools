@@ -35,8 +35,10 @@ detail what each program does; this page covers installation and use.
 | `topspin/powdep.py` | `/opt/topspin3.6.2/exp/stan/nmr/py/user/powdep.py` | TopSpin command `powdep <name>` (power dependence) |
 | `topspin/chirp2d.py` | `/opt/topspin3.6.2/exp/stan/nmr/py/user/chirp2d.py` | TopSpin command `chirp2d <name>` (chirp grid) |
 | `topspin/fs_rephase.py`, `dnp_rephase.py` | `/opt/topspin3.6.2/exp/stan/nmr/py/user/` | TopSpin command `fs_rephase` (also `dnp_rephase`) |
+| `topspin/dnpq.py` | `/opt/topspin3.6.2/exp/stan/nmr/py/user/dnpq.py` | TopSpin command `dnpq`: the run queue |
 | `settings/fs_template.py` | `/opt/nmrdata/dnp_settings/` | Template for the settings files, one per kind of experiment |
 | `settings/fs_p1.py`, `fs_bdpa.py`, `fs_nox.py` | `/opt/nmrdata/dnp_settings/` | Settings for the P1 diamond, BDPA, and m-TinyPol profiles |
+| `settings/fs_nox_17O.py` | `/opt/nmrdata/dnp_settings/` | m-TinyPol profile observed directly on 17O (526-528 GHz) |
 | `settings/bu_template.py` | `/opt/nmrdata/dnp_settings/` | Template for the build-up settings files |
 | `settings/bu_p1.py`, `bu_bdpa.py`, `bu_nox.py` | `/opt/nmrdata/dnp_settings/` | Build-up settings for the same samples (set `FREQ` before the first run) |
 | `settings/bu_p1_freqs.py` | `/opt/nmrdata/dnp_settings/` | Build-ups of the P1-diamond sample at four frequencies at 100 K (`FREQS`) |
@@ -406,6 +408,63 @@ in the confirmation dialog, which can still be accepted. If the reference's own
 `acqu` disagrees with its `acqus`, the warning gives both. An OFF record taken with
 another D1 or receiver gain does not give the enhancement. `run.txt` has
 `# off_ref = <expno folder>`.
+
+## Aborting a run
+
+While a run is in progress, its viewer shows a red **ABORT RUN** button next to
+"Live" (only in a viewer on the spectrometer PC, and only for the run that is
+acquiring). It asks twice:
+
+1. **Abort the run?** (No is the default.) Yes stops the acquisition at once with
+   TopSpin `stop` (the record being acquired is lost; `halt` would finish the scan
+   first) and switches the microwaves off: the viewer sends `stop` to the AWG
+   itself, and the TopSpin script sends it again when it has stopped. The script
+   notices the request within a second, also during a long D1. run.txt ends with
+   `# end: stopped: aborted from the viewer (by <user>@<host> ...)`.
+2. **Move the data to the trash?** (No is the default.) Yes moves the run folder
+   and all of the run's expnos into `<dataset>/dnp_trash/<time>_<run id>/`, a new
+   folder each time, so nothing is ever overwritten. They are deleted for good
+   after 30 days; the dialog and the folder's `README.txt` give the date, and the
+   README gives the two `mv` commands that put the run back before then.
+   No keeps everything where it is.
+
+If the TopSpin script does not confirm within 2 minutes (for example because
+TopSpin was restarted), the viewer says so and moves nothing; check the
+acquisition in TopSpin. An aborted run pauses the queue (below).
+
+Trashed runs are listed in `/opt/nmrdata/dnp_trash.tsv` (and as `trash` lines in
+`dnp_runs.tsv`). Runs older than 30 days are deleted when the next run starts, or
+when a viewer trashes another run; only folders inside a `dnp_trash` folder are
+ever deleted.
+
+## Queueing runs
+
+Start the next run while one is in progress (`bu nox` while `fs nox` is acquiring,
+for example): its confirmation dialog then reads **Queue** instead of Start, says
+when the run in progress ends and when this one would start, and OK queues it.
+
+- The settings file is copied when the run is queued (to `/opt/nmrdata/dnp_queue`),
+  so later edits to it do not change the queued run. The dataset and template are
+  fixed then too (an empty `DATA_DIR`/`TEMPLATE_EXPNO` means the ones open in
+  TopSpin at that moment).
+- If the planned expnos exist already, or overlap the run in progress or another
+  queued run, the run moves to the next block of free expnos in a row (the whole run
+  stays contiguous). The dialog says so, and the note is kept in `settings.txt`,
+  `run.txt`, the log, and the viewer's information rows.
+- When a run ends complete, the next queued run starts by itself, without a dialog
+  (the end-of-run box is skipped while more runs follow). Its expnos are checked
+  again first and moved the same way if needed.
+- A run that is aborted, stops on an error, or is stopped from TopSpin **pauses**
+  the queue. Nothing starts until it is resumed.
+- `dnpq` in TopSpin shows the run in progress and the queue, and has buttons to
+  remove one queued run, clear the queue, and **Resume** (which starts the next
+  queued run right away if nothing is running).
+- The viewer of the run in progress shows the next queued run in its status row,
+  or that the queue is paused.
+
+The run in progress is described in `/opt/nmrdata/dnp_active.json`, which the
+running script touches every 30 s. If TopSpin is closed during a run, the file
+goes stale after 10 minutes, and runs started after that are not queued.
 
 ## The viewer
 
