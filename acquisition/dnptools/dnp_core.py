@@ -153,6 +153,30 @@ cut short has the chirps of most interest), 'grid' row by row. run.txt has
 '# type = chirp2d', the grid, the chirps in acquisition order ('# chirps'), and two
 more columns, width (MHz) and time (us).
 
+ABORT from the viewer: the viewer's ABORT button (shown only while the run is the one
+in progress on this computer, ACTIVE_PATH) writes abort.request into the run folder and
+sends 'stop' to the AWG itself. Every wait of this script is cut into 1 s steps that
+look for that file, including the wait of (NS+DS)*D1 after zg. When it appears, the
+acquisition is ended with TopSpin 'stop' (at once; the record being acquired is not
+saved; 'halt' would finish the scan first), 'stop' is sent to the AWG again, TopSpin is
+left on the template expno, and run.txt ends with '# end: stopped: aborted from the
+viewer (by user@host ...)'; no box is shown in TopSpin. The viewer then asks whether to
+move the run folder and its expnos to <dataset>/dnp_trash/<time>_<run id>/; trashed
+runs are listed in /opt/nmrdata/dnp_trash.tsv and deleted for good after TRASH_DAYS
+(30) days, by the next run that starts (purge_trash) or the next viewer that trashes.
+
+Queue: a run started while another is in progress (ACTIVE_PATH, kept fresh by a
+heartbeat every HEARTBEAT_S s) is queued instead of started. Its dialog says
+"Queue" and when it would start; OK copies the settings file to /opt/nmrdata/dnp_queue
+(later edits do not change the queued run), and fixes the dataset, template and
+expnos. If the planned expnos exist already, or overlap the run in progress or another
+queued run in the same dataset, the run moves to the next block of free expnos in a
+row; the note says so in the dialog, the log, settings.txt and run.txt ('# queue_note').
+When a run ends complete, the same TopSpin script starts the first queued run, without
+a dialog and without the end-of-run box in between; its expnos are checked again
+first. A run that ends any other way (abort, error, stopped from TopSpin) pauses the
+queue. The TopSpin command 'dnpq' lists the queue, removes runs from it, and resumes it.
+
 OFF reference from another run (fs, powdep, chirp2d): OFF_REF = an expno of this
 dataset, or the path of an expno folder in another, uses that OFF record as the
 reference for I_on/I_off instead of the start OFF of each set (OFF records that the
@@ -189,6 +213,11 @@ class RunAbort(_builtins.Exception):
     pass
 
 
+class UserAbort(RunAbort):
+    """The run was aborted with the ABORT button of the viewer (abort.request in the run folder)."""
+    pass
+
+
 # ---- Installation -----------------------------------------------------------
 DNPTOOLS      = "/opt/dnptools"
 AWG_PYTHON    = "python"                        # interpreter that runs awg_cmd.py
@@ -202,6 +231,16 @@ OLD_SETTINGS_DIR = "/opt/nmrdata/fs_settings"   # before November 2026; checked,
 POWER_CAL_PATH  = DNPTOOLS + "/awg_power_cal.txt"   # drive voltage (mV) -> source power (mW)
 VERSION_PATH    = DNPTOOLS + "/VERSION"         # written by deploy/update.sh: the deployed commit
 MAX_AWG_VOLTAGE = 0.4                           # full drive: the largest second argument of 'cw'
+ACTIVE_PATH     = "/opt/nmrdata/dnp_active.json"   # the run in progress; its mtime is a heartbeat
+ACTIVE_STALE_S  = 600                           # an older heartbeat: no run in progress (TopSpin stopped)
+HEARTBEAT_S     = 30                            # the running script touches ACTIVE_PATH this often
+QUEUE_DIR       = "/opt/nmrdata/dnp_queue"      # queue.json and a copy of each queued settings file
+QUEUE_PATH      = QUEUE_DIR + "/queue.json"
+ABORT_NAME      = "abort.request"               # written into the run folder by the viewer's ABORT
+TRASH_SUBDIR    = "dnp_trash"                   # aborted runs moved by the viewer, inside each dataset
+TRASH_INDEX     = "/opt/nmrdata/dnp_trash.tsv"  # one line per trashed run, for the purge
+TRASH_DAYS      = 30                            # trashed runs are deleted for good after this
+RUN_CTX = {"queue_entry": None, "result": None}  # this script's queued run, and how its run ended
 
 
 
@@ -218,6 +257,309 @@ def code_version():
         return line.replace("\t", " ") or "unknown (VERSION is empty)"
     except CATCH:
         return "unknown (no %s)" % VERSION_PATH
+
+# ---- Run in progress, queue, trash ----------------------------------------------
+# The run in progress is described in ACTIVE_PATH (written when it starts, removed when
+# it ends; the running script touches it every HEARTBEAT_S s, so a file left behind by
+# a TopSpin that was killed goes stale). A run started while another is in progress is
+# queued instead: its settings file is copied to QUEUE_DIR, the dataset, template and
+# expnos are fixed, and it is added to QUEUE_PATH. When a run ends complete, the same
+# TopSpin script starts the first queued run (without a dialog: it was confirmed when
+# it was queued). A run that ends any other way pauses the queue; 'dnpq' in TopSpin
+# lists the queue, removes runs from it, and resumes it.
+import json
+
+
+def read_json(path, default):
+    try:
+        fh = open(path)
+        try:
+            return json.loads(fh.read())
+        finally:
+            fh.close()
+    except CATCH:
+        return default
+
+
+def write_json(path, obj):
+    """Writes obj as JSON, through a temporary file and a rename (readers never see half a file)."""
+    folder = os.path.dirname(path)
+    if folder and not os.path.isdir(folder):
+        os.makedirs(folder)
+    tmp = "%s.tmp%d" % (path, int(time.time() * 1000) % 100000)
+    fh = open(tmp, "w")
+    try:
+        fh.write(json.dumps(obj, indent=1, sort_keys=True))
+    finally:
+        fh.close()
+    try:
+        os.rename(tmp, path)
+    except CATCH:
+        if os.path.exists(path):          # (rename onto an existing file fails on some systems)
+            os.remove(path)
+        os.rename(tmp, path)
+
+
+def active_run():
+    """The run in progress (dict from ACTIVE_PATH), or None if there is none or its
+    heartbeat is older than ACTIVE_STALE_S."""
+    try:
+        if time.time() - os.path.getmtime(ACTIVE_PATH) > ACTIVE_STALE_S:
+            return None
+    except CATCH:
+        return None
+    a = read_json(ACTIVE_PATH, None)
+    return a if isinstance(a, dict) and a.get("run_id") else None
+
+
+def queue_load():
+    q = read_json(QUEUE_PATH, {})
+    if not isinstance(q, dict):
+        q = {}
+    q.setdefault("entries", [])
+    q.setdefault("paused", False)
+    q.setdefault("pause_reason", "")
+    return q
+
+
+def queue_save(q):
+    write_json(QUEUE_PATH, q)
+
+
+def queue_pause(reason):
+    """Pauses the queue if it has runs waiting. Returns the number waiting."""
+    try:
+        q = queue_load()
+        if q["entries"] and not q["paused"]:
+            q["paused"] = True
+            q["pause_reason"] = "%s (%s)" % (reason, time.strftime("%Y-%m-%d %H:%M"))
+            queue_save(q)
+        return len(q["entries"])
+    except CATCH:
+        return 0
+
+
+def queue_remove(entry_id):
+    """Removes the queued run entry_id and its settings copy."""
+    q = queue_load()
+    keep = []
+    for e in q["entries"]:
+        if e.get("id") == entry_id:
+            try:
+                if e.get("settings_copy") and os.path.dirname(e["settings_copy"]) == QUEUE_DIR:
+                    os.remove(e["settings_copy"])
+            except CATCH:
+                pass
+        else:
+            keep.append(e)
+    q["entries"] = keep
+    if not keep:
+        q["paused"], q["pause_reason"] = False, ""
+    queue_save(q)
+
+
+def reserved_ranges(ds_root, skip_id=None):
+    """[(first, last, what)] of the expnos that the run in progress and the queued runs
+    (except skip_id) take in dataset ds_root."""
+    out = []
+    norm = os.path.normpath(ds_root)
+    a = active_run()
+    if a and os.path.normpath(a.get("ds_root", "")) == norm:
+        out.append((int(a["first"]), int(a["last"]), "the run in progress (%s)" % a.get("label", "?")))
+    for e in queue_load()["entries"]:
+        if e.get("id") != skip_id and os.path.normpath(e.get("ds_root", "")) == norm:
+            out.append((int(e["first"]), int(e["first"]) + int(e["n_records"]) - 1,
+                        "the queued run %s" % e.get("label", "?")))
+    return out
+
+
+def block_conflicts(ds_root, first, n, reserved):
+    """Expnos of first..first+n-1 that exist in ds_root, and the reserved ranges it overlaps."""
+    last = first + n - 1
+    existing = [x for x in range(first, last + 1) if os.path.exists(os.path.join(ds_root, str(x)))]
+    clash = [r for r in reserved if not (r[1] < first or r[0] > last)]
+    return existing, clash
+
+
+def free_block(ds_root, first, n, reserved):
+    """The first start >= first of n contiguous expnos that neither exist nor are reserved."""
+    s = first
+    while s < first + 100000:
+        existing, clash = block_conflicts(ds_root, s, n, reserved)
+        if not existing and not clash:
+            return s
+        s = max([x + 1 for x in existing] + [r[1] + 1 for r in clash])
+    return None
+
+
+def purge_trash(log=None):
+    """Deletes trashed runs older than TRASH_DAYS (listed in TRASH_INDEX). Only folders
+    inside a TRASH_SUBDIR folder are ever deleted."""
+    import shutil
+    try:
+        fh = open(TRASH_INDEX)
+        try:
+            lines = fh.read().splitlines()
+        finally:
+            fh.close()
+    except CATCH:
+        return
+    keep, changed = [], False
+    for line in lines:
+        parts = line.split("\t")
+        if line.startswith("#") or len(parts) < 3:
+            keep.append(line)
+            continue
+        try:
+            t_trash = float(parts[0])
+        except ValueError:
+            keep.append(line)
+            continue
+        path = parts[2]
+        if not os.path.isdir(path):
+            changed = True                     # restored or removed by hand
+            continue
+        if time.time() - t_trash < TRASH_DAYS * 86400:
+            keep.append(line)
+            continue
+        if os.path.basename(os.path.dirname(os.path.normpath(path))) != TRASH_SUBDIR:
+            keep.append(line)                  # not a trash folder: never deleted
+            continue
+        try:
+            shutil.rmtree(path)
+            changed = True
+            if log:
+                log("Trash: deleted %s (trashed %s, more than %d days ago)" % (path, parts[1], TRASH_DAYS))
+        except CATCH as ex:
+            keep.append(line)
+            if log:
+                log("Trash: could not delete %s [%s]" % (path, ex))
+    if changed:
+        try:
+            fh = open(TRASH_INDEX, "w")
+            try:
+                fh.write("\n".join(keep) + ("\n" if keep else ""))
+            finally:
+                fh.close()
+        except CATCH as ex:
+            if log:
+                log("Trash: could not rewrite %s [%s]" % (TRASH_INDEX, ex))
+
+
+RUNNERS = {}      # command -> run function, filled in after the run functions below
+
+
+def java_options(names):
+    """names as a Java Object[] for JOptionPane (a Python list where that is not possible)."""
+    try:
+        from jarray import array
+        from java.lang import Object
+        return array(names, Object)
+    except CATCH:
+        return names
+
+
+def run_queue_entry(entry):
+    """Runs a queued run: its settings copy, with the dataset, template and expnos fixed
+    when it was queued. The run removes itself from the queue once it has started."""
+    del SETTINGS_NOTES[:]
+    path = entry.get("settings_copy", "")
+    ns = {"frange": frange, "logspace": logspace, "ns_for_time": ns_for_time}
+    try:
+        execfile(path, ns)
+    except CATCH as ex:
+        queue_pause("the queued run %s could not be read: %s" % (entry.get("label", "?"), ex))
+        ERRMSG("Queue: the settings copy %s of the queued run %s could not be read:\n%s\n"
+               "The queue is paused; 'dnpq' shows it." % (path, entry.get("label", "?"), ex))
+        return
+    S = dict([(k, v) for k, v in ns.items() if k.isupper()])
+    S.update(RUN_LABEL=entry["label"], DATA_DIR=entry["data_dir"], DATA_NAME=entry["data_name"],
+             TEMPLATE_EXPNO=entry["template_expno"], START_EXPNO=entry["first"])
+    RUN_CTX["queue_entry"] = entry
+    try:
+        RUNNERS[entry["cmd"]](S, path)
+    finally:
+        RUN_CTX["queue_entry"] = None
+
+
+def drain_queue(force=False):
+    """After a run of this script has ended complete (or with force, from 'dnpq'), starts
+    the queued runs one after the other, as long as each ends complete."""
+    while True:
+        if not force and RUN_CTX.get("result") != "complete":
+            return
+        force = False
+        q = queue_load()
+        if q["paused"] or not q["entries"]:
+            return
+        if active_run():
+            return                             # someone started a run by hand meanwhile
+        entry = q["entries"][0]
+        RUN_CTX["result"] = None
+        run_queue_entry(entry)
+        if RUN_CTX.get("result") is None:      # it did not start (a check failed, with a message)
+            if [e for e in queue_load()["entries"] if e.get("id") == entry.get("id")]:
+                queue_pause("the queued run %s could not start" % entry.get("label", "?"))
+            return
+
+
+def queue_command(args=None):
+    """TopSpin command dnpq: shows the queue; remove runs, clear it, or resume it."""
+    from javax.swing import JOptionPane
+    while True:
+        q = queue_load()
+        act = active_run()
+        lines = []
+        if act:
+            lines.append("Running now: %s %s, expnos %s-%s in %s, ends around %s"
+                         % (act.get("kind", "?"), act.get("label", "?"), act.get("first"), act.get("last"),
+                            act.get("ds_root", "?"),
+                            time.strftime("%a %H:%M", time.localtime(act.get("expected_end", 0)))))
+        else:
+            lines.append("No run in progress.")
+        if q["paused"]:
+            lines.append("The queue is PAUSED: %s" % q["pause_reason"])
+        if not q["entries"]:
+            lines.append("The queue is empty.")
+        for i, e in enumerate(q["entries"]):
+            lines.append("%d.  %s %s   expnos %d-%d in %s   (~%s; queued %s by %s)"
+                         % (i + 1, e["cmd"], e["label"], e["first"], e["first"] + e["n_records"] - 1,
+                            e["ds_root"], fmt_dur(e.get("est_s", 0)), e.get("queued_at", "?"),
+                            e.get("queued_by", "?")))
+        options = ["Close"]
+        if q["entries"]:
+            options = ["Remove a run", "Clear the queue"] + options
+            if q["paused"] or not act:
+                options = ["Resume"] + options
+        msg = "\n".join(lines)
+        choice = JOptionPane.showOptionDialog(None, msg, "DNP run queue", JOptionPane.DEFAULT_OPTION,
+                                              JOptionPane.PLAIN_MESSAGE, None, java_options(options),
+                                              options[-1])
+        if choice < 0 or options[choice] == "Close":
+            return
+        what = options[choice]
+        if what == "Remove a run":
+            ans = JOptionPane.showInputDialog(None, msg + "\n\nNumber of the run to remove:",
+                                              "Remove a queued run", JOptionPane.QUESTION_MESSAGE)
+            try:
+                k = int(str(ans).strip()) - 1
+                queue_remove(q["entries"][k]["id"])
+            except CATCH:
+                pass
+        elif what == "Clear the queue":
+            if JOptionPane.showConfirmDialog(None, "Remove all %d queued runs?" % len(q["entries"]),
+                                             "Clear the queue", JOptionPane.OK_CANCEL_OPTION) == 0:
+                for e in q["entries"]:
+                    queue_remove(e["id"])
+        elif what == "Resume":
+            q["paused"], q["pause_reason"] = False, ""
+            queue_save(q)
+            if not active_run():
+                drain_queue(force=True)        # starts the first queued run now, in this script
+                return
+            MSG("The queue is resumed: its runs start after the run in progress.")
+            return
+
 
 # ---- Settings: (name, default) ------------------------------------------------
 REQUIRED = "<required>"
@@ -752,7 +1094,14 @@ def run_from_args(args, cmd, runner):
     if label.startswith(cmd + "_") and len(label) > len(cmd) + 1:
         label = label[len(cmd) + 1:]
     S["RUN_LABEL"] = label
+    RUN_CTX["result"] = None
     runner(S, path)
+    drain_queue()
+
+
+def queue_settings(args=None):
+    """Entry point of dnpq.py: the run queue."""
+    queue_command(args)
 
 
 def check_settings(S, table, hint=""):
@@ -1454,7 +1803,7 @@ def run_decay(S, source=None):
             if not ops["awg"](cmdstr):
                 raise RunAbort("could not send '%s' to the AWG to polarize (set %d)" % (cmdstr, rec["set"]))
             state["t_cw"] = time.time()
-            SLEEP(AWG_SETTLE)
+            ops["wait"](AWG_SETTLE)
             t_calc = time.time()
             d1 = max(MIN_D1, POLARIZE_TIME - (t_calc - state["t_cw"]) - latency())
         else:
@@ -1942,6 +2291,10 @@ def run_chirp2d(S, source=None):
         "end_desc": "%d set(s), OFF mode %s" % (REPEATS, OFF_MODE)}, source)
 
 
+RUNNERS.update(fs=run_profile, bu=run_buildup, decay=run_decay, powdep=run_powdep,
+               chirp2d=run_chirp2d)
+
+
 def acqus_values(path):
     """{name: value} from a JCAMP acqus file: '##$NAME= value', and for arrays
     ('##$D= (0..63)' followed by the values) a list of strings."""
@@ -2180,13 +2533,38 @@ def run_records(c, job, source):
             return ", ".join([str(x) for x in xs])
         return ", ".join([str(x) for x in xs[:5]]) + ", ... %d" % xs[-1]
 
-    existing = taken(START_EXPNO)
-    if existing:
-        fail("%d of the %d planned expnos %d..%d already exist in %s (%s).\n"
-             "The first START_EXPNO with %d free expnos after it is %s."
-             % (len(existing), n_records, START_EXPNO, planned_last, ds_root,
-                expno_list(existing), n_records, next_free(START_EXPNO)))
-        return
+    # A run started while another is in progress is queued (act); a queued run started
+    # from the queue (q_entry) runs without a dialog. Both move to the next block of free
+    # expnos if theirs exist already or belong to the run in progress or another queued run.
+    q_entry = RUN_CTX.get("queue_entry")
+    act = None if q_entry else active_run()
+    queue_notes = list(q_entry.get("notes") or []) if q_entry else []
+    if q_entry or act:
+        reserved = reserved_ranges(ds_root, skip_id=q_entry.get("id") if q_entry else None)
+        start = free_block(ds_root, START_EXPNO, n_records, reserved)
+        if start is None:
+            fail("no block of %d free expnos found after %d in %s." % (n_records, START_EXPNO, ds_root))
+            return
+        if start != START_EXPNO:
+            existing, clash = block_conflicts(ds_root, START_EXPNO, n_records, reserved)
+            why = []
+            if existing:
+                why.append("expno(s) %s exist" % expno_list(existing))
+            for r in clash:
+                why.append("%d-%d belong to %s" % (r[0], r[1], r[2]))
+            queue_notes.append("START_EXPNO %d moved to %d, the next %d free expnos in a row: %s."
+                               % (START_EXPNO, start, n_records, "; ".join(why)))
+            START_EXPNO = start
+            plan = job["make_plan"](START_EXPNO)
+            planned_last = plan[-1]["expno"]
+    else:
+        existing = taken(START_EXPNO)
+        if existing:
+            fail("%d of the %d planned expnos %d..%d already exist in %s (%s).\n"
+                 "The first START_EXPNO with %d free expnos after it is %s."
+                 % (len(existing), n_records, START_EXPNO, planned_last, ds_root,
+                    expno_list(existing), n_records, next_free(START_EXPNO)))
+            return
 
     # ---- Helpers ---------------------------------------------------------------
     paths = {"log": None}
@@ -2291,13 +2669,83 @@ def run_records(c, job, source):
                    "expected end; %s s pad before each AWG change." % (SCAN_OVERHEAD, POLL_INTERVAL,
                                                                      MAX_EXTRA_WAIT, POST_ACQ_PAD)))
     )
-    if SETTINGS_NOTES:
+    notes = list(SETTINGS_NOTES) + queue_notes
+    qnow = queue_load()
+    if act:
+        # Queue this run: it starts when the run in progress and the runs queued before it end
+        t_start = float(act.get("expected_end") or time.time()) + sum(
+            [float(e.get("est_s", 0)) for e in qnow["entries"]])
+        t_end = t_start + total_time
+        summary = summary.replace(
+            "<b>Start the '%s' %s?</b>" % (h(RUN_LABEL), job["noun"]),
+            "<b>Queue the '%s' %s?</b>" % (h(RUN_LABEL), job["noun"]), 1)
+        summary = summary.replace(
+            "<b>OK</b> starts the run. ",
+            "<b>OK</b> queues the run: it starts by itself, without this dialog, when the run in "
+            "progress%s has ended complete (if one is aborted or fails, the queue pauses). " %
+            (" and the %d run(s) queued before it" % len(qnow["entries"]) if qnow["entries"] else ""), 1)
+        summary = summary.replace(
+            "<table cellpadding='3' cellspacing='0'>",
+            "<p style='margin-top:6px'><span style='font-size:13pt'><b>A run is in progress:</b> %s %s, "
+            "expnos %s&#8211;%s, ending around %s. This run would start around %s and end around %s."
+            "</span></p><table cellpadding='3' cellspacing='0'>"
+            % (h(act.get("kind", "?")), h(act.get("label", "?")), act.get("first"), act.get("last"),
+               time.strftime("%a %H:%M", time.localtime(float(act.get("expected_end") or 0))),
+               time.strftime("%a %H:%M", time.localtime(t_start)),
+               time.strftime("%a %H:%M", time.localtime(t_end))), 1)
+        if qnow["paused"]:
+            notes.append("The queue is paused (%s): queued runs start only after 'dnpq' -> Resume."
+                         % qnow["pause_reason"])
+    elif qnow["entries"] and not q_entry:
+        notes.append("%d run(s) are queued%s. 'dnpq' lists them."
+                     % (len(qnow["entries"]),
+                        " and the queue is paused (%s)" % qnow["pause_reason"] if qnow["paused"]
+                        else "; they start after this run if it ends complete"))
+    if notes:
         summary = summary.replace(
             "<p style='margin-top:10px'>",
-            "".join(["<p style='margin-top:6px;color:#a04000'>Note: %s</p>" % h(n) for n in SETTINGS_NOTES])
+            "".join(["<p style='margin-top:6px;color:#a04000'>Note: %s</p>" % h(n) for n in notes])
             + "<p style='margin-top:10px'>", 1)
-    if not confirm_dialog(summary, "Confirm '%s' run" % RUN_LABEL):
+    if q_entry:
+        pass                                   # confirmed when it was queued
+    elif not confirm_dialog(summary, ("Queue '%s' run" if act else "Confirm '%s' run") % RUN_LABEL):
         MSG("%s: run cancelled by user before start." % RUN_LABEL)
+        return
+    if act:
+        reserved = reserved_ranges(ds_root)
+        existing, clash = block_conflicts(ds_root, START_EXPNO, n_records, reserved)
+        if existing or clash:
+            ERRMSG("%s: expnos %d..%d were taken while the dialog was shown (by a new expno or "
+                   "another queued run). Nothing was queued; run the command again."
+                   % (RUN_LABEL, START_EXPNO, planned_last))
+            return
+        import shutil
+        entry_id = "%s_%s_%s" % (time.strftime("%Y%m%d-%H%M%S"), job["kind"], RUN_LABEL)
+        copy = os.path.join(QUEUE_DIR, entry_id + ".py")
+        try:
+            if not os.path.isdir(QUEUE_DIR):
+                os.makedirs(QUEUE_DIR)
+            shutil.copyfile(source, copy)
+            q = queue_load()
+            q["entries"].append({
+                "id": entry_id, "cmd": job["kind"], "label": RUN_LABEL, "settings": source,
+                "settings_copy": copy, "data_dir": DATA_DIR, "data_name": DATA_NAME, "ds_root": ds_root,
+                "template_expno": TEMPLATE_EXPNO, "first": START_EXPNO, "n_records": n_records,
+                "est_s": total_time, "notes": queue_notes,
+                "queued_at": time.strftime("%Y-%m-%d %H:%M"),
+                "queued_by": os.environ.get("USER") or os.environ.get("LOGNAME") or "?"})
+            queue_save(q)
+        except CATCH as ex:
+            ERRMSG("%s: could not queue the run (%s). Nothing was queued." % (RUN_LABEL, ex))
+            return
+        if not active_run():                   # the run in progress ended while the dialog was open
+            drain_queue(force=True)
+            return
+        MSG("%s queued as number %d: expnos %d-%d, starting around %s.\n"
+            "The settings file was copied; later edits to it do not change this run.\n"
+            "'dnpq' lists the queue and removes runs from it."
+            % (RUN_LABEL, len(q["entries"]), START_EXPNO, planned_last,
+               time.strftime("%a %H:%M", time.localtime(t_start))))
         return
     existing = taken(START_EXPNO)
     if existing:
@@ -2316,6 +2764,7 @@ def run_records(c, job, source):
         return
     RUN_PATH   = os.path.join(run_dir, "run.txt")
     VIEWER_LOG = os.path.join(run_dir, "viewer.log")
+    ABORT_PATH = os.path.join(run_dir, ABORT_NAME)
     paths["log"] = os.path.join(run_dir, "log.txt")
     used = dict(c)
     used.update(job["used"])
@@ -2330,6 +2779,11 @@ def run_records(c, job, source):
             fh.write("# template: expno %d (%s), %s\n" % (TEMPLATE_EXPNO, tmpl_pulprog or "?", tmpl_from))
             fh.write("# expnos: %d..%d\n" % (START_EXPNO, planned_last))
             fh.write("# settings file: %s\n" % (source or "-"))
+            if q_entry:
+                fh.write("# queued: %s by %s, from %s\n" % (q_entry.get("queued_at"), q_entry.get("queued_by"),
+                                                           q_entry.get("settings")))
+            for n in notes:
+                fh.write("# note: %s\n" % n)
             for line in job["settings_comments"](plan, record_time):
                 fh.write(line + "\n")
             for n, d in job["table"]:
@@ -2341,9 +2795,15 @@ def run_records(c, job, source):
     if source:
         try:
             import shutil
-            shutil.copyfile(source, os.path.join(run_dir, os.path.basename(source)))
+            shutil.copyfile(source, os.path.join(run_dir, os.path.basename(
+                (q_entry or {}).get("settings") or source)))
         except CATCH as ex:
             print("could not copy %s into the run folder [%s]" % (source, ex))
+    if q_entry:
+        try:
+            queue_remove(q_entry["id"])        # it has started: no longer queued
+        except CATCH as ex:
+            print("could not remove %s from the queue [%s]" % (q_entry["id"], ex))
     viewer_cmd = "%s %s %s" % (VIEWER_PYTHON, VIEWER_PATH, RUN_PATH)
 
     def run_file_write(text, mode='a'):
@@ -2362,6 +2822,12 @@ def run_records(c, job, source):
         text = text.replace("# columns:", "# code_version = %s\n# columns:" % code_version(), 1)
         if off_ref_path:
             text = text.replace("# columns:", "# off_ref = %s\n# columns:" % off_ref_path, 1)
+        if q_entry:
+            text = text.replace("# columns:", "# queued = %s by %s\n# columns:"
+                                % (q_entry.get("queued_at"), q_entry.get("queued_by")), 1)
+        if queue_notes:
+            text = text.replace("# columns:", "# queue_note = %s\n# columns:"
+                                % " ".join(queue_notes).replace("\n", " "), 1)
         run_file_write(text, 'w')
 
     def run_file_row(rec, t_fin):
@@ -2426,6 +2892,42 @@ def run_records(c, job, source):
         XCMD("ds " + str(DS))
         set_title(expno, title)
 
+    # ---- Waiting: every second, look for the viewer's abort request ----------------
+    acq = {"expno": None, "beat": 0.0}       # expno being acquired (zg sent, not finished)
+
+    def heartbeat():
+        if time.time() - acq["beat"] >= HEARTBEAT_S:
+            acq["beat"] = time.time()
+            try:
+                os.utime(ACTIVE_PATH, None)
+            except CATCH:
+                pass
+
+    def check_abort():
+        """Raises UserAbort if the viewer has asked for an abort."""
+        heartbeat()
+        if os.path.exists(ABORT_PATH):
+            try:
+                fh = open(ABORT_PATH)
+                try:
+                    who = fh.read().strip().replace("\n", " ")
+                finally:
+                    fh.close()
+            except CATCH:
+                who = ""
+            raise UserAbort("aborted from the viewer" + (" (%s)" % who if who else ""))
+
+    def wait(seconds):
+        """Sleeps for seconds, in steps of 1 s, checking for an abort request."""
+        t_end = time.time() + seconds
+        check_abort()
+        while True:
+            left = t_end - time.time()
+            if left <= 0:
+                return
+            SLEEP(1)
+            check_abort()
+
     def awg(cmdstr):
         """Send a command to the AWG, with retries. Returns True on success."""
         for attempt in range(1, AWG_RETRIES + 1):
@@ -2472,27 +2974,29 @@ def run_records(c, job, source):
         t_zg = time.time()
         log("expno %d: zg  [%s, NS=%d, DS=%d, D1=%s s, expected ~%d s]"
             % (expno, label, ns, DS, d1, expected))
+        acq["expno"] = expno
         XCMD("zg", wait=WAIT_TILL_DONE)
         t_ret = time.time()
         if t_zg + lower > t_ret:
-            SLEEP(int(t_zg + lower - t_ret + 0.999))
+            wait(t_zg + lower - t_ret)
         threshold = t_zg + lower
         deadline  = t_zg + expected + MAX_EXTRA_WAIT
         while True:
             t_fin = audita_time(expno, threshold)
             if t_fin is not None:
+                acq["expno"] = None
                 log("expno %d: finished %d s after zg (expected ~%d s; zg returned after %d s)"
                     % (expno, int(round(t_fin - t_zg)), expected, int(round(t_ret - t_zg))))
                 process(expno)
                 if POST_ACQ_PAD > 0:
-                    SLEEP(POST_ACQ_PAD)
+                    wait(POST_ACQ_PAD)
                 return t_fin
             if time.time() >= deadline:
                 raise RunAbort(
                     "expno %d (%s) had not finished %d s after zg (expected ~%d s). "
                     "The acquisition itself was not halted; check its status in TopSpin"
                     % (expno, label, int(round(time.time() - t_zg)), expected))
-            SLEEP(POLL_INTERVAL)
+            wait(POLL_INTERVAL)
 
     def run_record(rec):
         """Sets the AWG and acquires the record. Returns the finish time, or None if the
@@ -2504,7 +3008,7 @@ def run_records(c, job, source):
                                % (rec["what"], rec["expno"]))
         elif not awg(rec["awg"]):
             return None
-        SLEEP(AWG_SETTLE)
+        wait(AWG_SETTLE)
         new_record(rec["expno"], rec["ns"], rec["d1"], rec["title"])
         return acquire(rec["expno"], rec["ns"], rec["d1"], rec["what"])
     # ---- Viewer -------------------------------------------------------------------
@@ -2587,6 +3091,18 @@ def run_records(c, job, source):
         log("OFF reference: %s%s" % (off_ref_path, "".join(["; differs: " + w for w in off_ref_warn])))
     run_file_header()
     index_event("start", "running")
+    try:
+        write_json(ACTIVE_PATH, {
+            "run_id": run_id, "label": RUN_LABEL, "kind": job["kind"], "ds_root": ds_root,
+            "first": START_EXPNO, "last": planned_last, "run_dir": run_dir,
+            "started": now_str(), "expected_end": time.time() + total_time,
+            "user": os.environ.get("USER") or os.environ.get("LOGNAME") or "?"})
+        acq["beat"] = time.time()
+    except CATCH as ex:
+        log("Could not write %s [%s]; a run started now would not be queued" % (ACTIVE_PATH, ex))
+    for n in notes:
+        log("Note: %s" % n)
+    purge_trash(log)
     log("Viewer command: %s" % viewer_cmd)
     if LAUNCH_VIEWER:
         running = viewer_running()
@@ -2606,14 +3122,16 @@ def run_records(c, job, source):
     skipped = []
     consec_skips = 0
     abort_reason = None
+    user_abort = False
     stop_ok = False
     plan_done = False
 
     try:
         ops = {"awg": awg, "new_record": new_record, "acquire": acquire, "log": log,
-               "acqus_param": acqus_param}
+               "acqus_param": acqus_param, "wait": wait}
         for rec in plan:
             expno = rec["expno"]
+            check_abort()
             if job.get("record_runner"):          # decay: its own AWG and D1 timing
                 t_fin = job["record_runner"](rec, ops)
             else:
@@ -2637,6 +3155,21 @@ def run_records(c, job, source):
                     raise RunAbort("%d %s in a row could not be set on the AWG "
                                    "(last: %s)" % (consec_skips, job["on_noun"], rec["last"]))
         plan_done = True
+    except UserAbort as ex:
+        abort_reason = str(ex)
+        user_abort = True
+        log("ABORT requested from the viewer: %s" % abort_reason)
+        if acq["expno"] is not None:
+            # TopSpin 'stop' ends the acquisition at once ('halt' would finish the scan);
+            # the record being acquired is not saved.
+            try:
+                re_abs(acq["expno"])
+                XCMD("stop", wait=WAIT_TILL_DONE)
+                log("expno %d: acquisition stopped in TopSpin ('stop'); this record is incomplete"
+                    % acq["expno"])
+            except CATCH as ex2:
+                log("expno %d: TopSpin 'stop' failed [%s]; check the acquisition in TopSpin"
+                    % (acq["expno"], ex2))
     except RunAbort as ex:
         abort_reason = str(ex)
     except CATCH as ex:
@@ -2653,8 +3186,24 @@ def run_records(c, job, source):
             log("STOPPED: interrupted before the end of the plan (script stopped from TopSpin?)")
             status = "stopped: interrupted before the end of the plan"
         stop_ok = awg('stop')
+        if status != "complete":
+            n_waiting = queue_pause("%s %s %s" % (job["kind"], RUN_LABEL, status))
+            if n_waiting:
+                log("The queue is paused (%d run(s) waiting); 'dnpq' in TopSpin resumes it" % n_waiting)
+        if user_abort:
+            try:
+                re_abs(TEMPLATE_EXPNO)         # leave TopSpin on the template, not on a record
+            except CATCH:                      # that the viewer may move to the trash
+                pass
+        try:
+            if (read_json(ACTIVE_PATH, {}) or {}).get("run_id") == run_id:
+                os.remove(ACTIVE_PATH)
+        except CATCH as ex:
+            log("Could not remove %s [%s]" % (ACTIVE_PATH, ex))
+        # run.txt's end line last: the viewer waits for it before it offers to trash the run
         run_file_write("# end: %s\n" % status)
         index_event("end", status)
+        RUN_CTX["result"] = status
         if not abort_reason and not plan_done:
             log("=== interrupted; final 'stop' %s ===" % ("sent" if stop_ok else "FAILED"))
 
@@ -2665,7 +3214,16 @@ def run_records(c, job, source):
             len(skipped), ", ".join([str(s[2]) for s in skipped]))
     log("=== %s end: %s; final 'stop' %s ===" % (RUN_LABEL, done, "sent" if stop_ok else "FAILED"))
 
-    if abort_reason:
+    q_after = queue_load()
+    if user_abort:
+        # The person who pressed ABORT sees the result in the viewer; no box in TopSpin.
+        if not stop_ok:
+            ERRMSG("%s aborted from the viewer, but the final mm-wave 'stop' could not be sent - "
+                   "CHECK THE SOURCE.\nRun folder: %s" % (RUN_LABEL, run_dir))
+    elif plan_done and stop_ok and q_after["entries"] and not q_after["paused"]:
+        log("Starting the next queued run: %s %s" % (q_after["entries"][0].get("cmd"),
+                                                     q_after["entries"][0].get("label")))
+    elif abort_reason:
         ERRMSG("%s STOPPED: %s.\n\nmm-wave 'stop' %s.\nCompleted: %s.\nRun folder: %s"
                % (RUN_LABEL, abort_reason,
                   "sent" if stop_ok else "COULD NOT BE SENT - CHECK THE SOURCE",
