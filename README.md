@@ -23,6 +23,9 @@ runs on the Topspin PC and shows, logs, and partly controls:
 - **AMI Model 1700 LN2 level meter** on the heat exchanger: level, autofill
   state, and valve, with controls for the fill start/stop levels and an
   Off / Fill / Auto mode.
+- **AMC 527 GHz source**, through the AWG server on the AWG PC: microwaves
+  on/off, mode, frequency, and drive, every second, with **Stop** and a **CW**
+  tone at a chosen frequency.
 
 A companion **log viewer** plots any time range of the saved logs.
 
@@ -112,6 +115,9 @@ missing, the monitor writes one with the placeholder addresses. Sections:
 - `[AMI1700]`: `ip`, `poll_seconds` (10 to 3600; 60 is plenty), `enabled`.
   The AMI gets its address by DHCP; if it changes, read the new one on the
   instrument's network screen.
+- `[AMC527]` (optional): `host` (empty: the address in `/opt/dnptools/awg_cmd.py`),
+  `port` (1234), `status_port` (1235), `cw_min_ghz` and `cw_max_ghz` (525 and 530),
+  `max_amp_v` (0.4, also the hard limit), `enabled`.
 
 The real file stays only on the instrument PC (it is in `.gitignore`).
 
@@ -125,8 +131,9 @@ nohup python3 /opt/dnptools/dnp_monitor/dnp_monitor.py >>/home/nmrsu/dnp_monitor
 
 so the monitor keeps running when the terminal is closed (a program started with a
 plain `&` ends with its terminal), and its messages are kept in `launcher.log`.
-Only one copy runs at a time (a lock file in the base folder); a second start
-shows a message instead.
+Only one copy runs at a time (a lock file in the base folder). Starting it again
+on the same screen brings the open window to the front; on another screen
+(another X display) it shows a message instead.
 
 - **Plots**: past 24 h and past 30 min. The toolbar zooms and pans; *Follow live*
   switches back on by itself 30 s after the last zoom or pan. Under the Lake Shore
@@ -154,6 +161,28 @@ shows a message instead.
   timeout must be handled on the instrument's front panel; the buttons are greyed
   out then. The saved start level is kept in `ami1700_mode.json`, so a restart
   of the monitor finishes a Fill.
+- **AMC 527 panel** (top right): the source state as the AWG server reports it
+  (MW ON / MW OFF / UNKNOWN, mode, frequency, drive with the power from
+  `awg_power_cal.txt`, the last command, when, and from where), every second;
+  only changes are written to `awg_logs/`. A DNP run in progress is shown in its
+  title bar. With **Control** ticked:
+  - **CW on** sends `cw <GHz> <V>` after a confirmation (default No). Frequency
+    and drive are checked against `cw_min_ghz`..`cw_max_ghz` and `max_amp_v`.
+    Not available while a DNP run is in progress, or without a status reading.
+  - **STOP** sends `stop` at once; while a DNP run is in progress it asks first
+    (stopping the source spoils the run's ON records; ABORT RUN in the viewer
+    ends the run).
+
+  Each command is sent once and read back from the server's status (up to 60 s);
+  the result is shown under the buttons. Both buttons are greyed out while a
+  command is pending. Needs the AWG server with the status port (1235); without
+  it the panel shows NO STATUS and only Stop works.
+- **Lake Shore connection errors** come with a hint in the Lake Shore status
+  line. "Connection reset by peer" (errno 104) has been seen after bruk800wb
+  froze and restarted: the 336 accepted connections and dropped them until it
+  was power-cycled.
+- **AMI 1700 web page**: the address in the LN2 autofill frame is a link; it opens
+  the instrument's web page, where AUTOFILL / M-OPEN / M-CLOSE are switched.
 - **MAS3 is read-only**: the spin rate comes from `/DeviceStatus.html`, the
   pressures from reading the Manual Rotation page with a login session. The
   program only submits the login and logout forms, never a Manual Rotation form.
@@ -190,6 +219,8 @@ python3 /opt/dnptools/dnp_monitor/dnp_logviewer.py [--start "2026-11-01 08:00" -
 - *Export CSV* (full resolution, ticked variables) and *Export PNG* both use the
   time span on screen; files go to `exports/` in the base folder.
 - Read-only: it never changes the logs (including the gzipped ones).
+- One viewer per screen: the monitor's button (or starting it again) brings the
+  open viewer to the front instead of opening another.
 
 ### Logs and housekeeping
 
@@ -198,6 +229,7 @@ python3 /opt/dnptools/dnp_monitor/dnp_logviewer.py [--start "2026-11-01 08:00" -
 | `mas_logs/<controller>/` | spin rate, signal, status, pressures | 1 s |
 | `lakeshore336_logs/` | full readout (`*.csv`) and fast temperature file (`*_fast.csv`) | 5 s / 3 s |
 | `ami1700_logs/` | level, fill levels, state, valve, alarms, events (mode changes) | `poll_seconds` |
+| `awg_logs/` | AMC 527 source state (output, mode, frequency, drive, last command), commands sent from the monitor, DNP run start/end | on change |
 
 A new file starts every 24 h. Files are gzipped 2 days after their last write
 and deleted after 365 days (`COMPRESS_AFTER_DAYS`, `DELETE_AFTER_DAYS` in
