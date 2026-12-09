@@ -161,14 +161,37 @@ on the same screen brings the open window to the front; on another screen
   timeout must be handled on the instrument's front panel; the buttons are greyed
   out then. The saved start level is kept in `ami1700_mode.json`, so a restart
   of the monitor finishes a Fill.
-- **AMC 527 panel** (top right): the source state as the AWG server reports it
-  (MW ON / MW OFF / UNKNOWN, mode, frequency, drive with the power from
-  `awg_power_cal.txt`, the last command, when, and from where), every second;
-  only changes are written to `awg_logs/`. A DNP run in progress is shown in its
-  title bar. With **Control** ticked:
+- **Layout**: MAS3 panels on the left; on the right the AMC 527 panel, then the
+  Lake Shore readouts (bearing A, drive B, LN2 level) and plots, with all Lake
+  Shore and LN2 autofill controls in a narrow column at the right edge. The
+  split between left and right is set when the window opens (and after a
+  resize) so that each MAS 24 h plot is as wide as the Lake Shore plots; the
+  MAS 30 min plot is half that width.
+- **AMC 527 panel** (top right): the source state as the AWG server reports it,
+  every second, with the mode, frequency, drive (and the power from
+  `awg_power_cal.txt`), the last command, when, and from where. Only changes
+  are written to `awg_logs/`. A DNP run in progress is shown in its title bar.
+  The badge reads:
+  - **MW ON** / **MW OFF**: the server sent that state itself (a command, or
+    the mute after `stop` or after a failed command).
+  - **MW ?**: the server does not know, e.g. it was restarted and has had no
+    command since; the AWG keeps playing whatever it played before. Tick
+    Control and press STOP to be sure the source is off.
+  - **NO AWG**: the server is running but the Keysight AWG soft front panel
+    (SFP) is not; open it from the taskbar on the AWG PC. Commands fail until
+    it has started.
+  - **NO CONNECTION**: no status from the server for more than 5 s (MATLAB
+    server not running, status port blocked, or the PC is off).
+  - While the server runs a command (several seconds for a CW) it does not
+    answer; the panel keeps the last report and says, in amber, that the
+    server is busy (after 60 s without an answer: NO CONNECTION). The monitor keeps one status connection open, because the
+    MATLAB server serves one status client at a time.
+
+  With **Control** ticked:
   - **CW on** sends `cw <GHz> <V>` after a confirmation (default No). Frequency
     and drive are checked against `cw_min_ghz`..`cw_max_ghz` and `max_amp_v`.
-    Not available while a DNP run is in progress, or without a status reading.
+    Not available while a DNP run is in progress, without a status reading, or
+    while the SFP is down.
   - **STOP** sends `stop` at once; while a DNP run is in progress it asks first
     (stopping the source spoils the run's ON records; ABORT RUN in the viewer
     ends the run).
@@ -176,7 +199,8 @@ on the same screen brings the open window to the front; on another screen
   Each command is sent once and read back from the server's status (up to 60 s);
   the result is shown under the buttons. Both buttons are greyed out while a
   command is pending. Needs the AWG server with the status port (1235); without
-  it the panel shows NO STATUS and only Stop works.
+  it the panel shows NO CONNECTION and only Stop works. NO AWG needs the server
+  version that checks the SFP (awg-dnp-server PR #2).
 - **Lake Shore connection errors** come with a hint in the Lake Shore status
   line. "Connection reset by peer" (errno 104) has been seen after bruk800wb
   froze and restarted: the 336 accepted connections and dropped them until it
@@ -229,7 +253,7 @@ python3 /opt/dnptools/dnp_monitor/dnp_logviewer.py [--start "2026-11-01 08:00" -
 | `mas_logs/<controller>/` | spin rate, signal, status, pressures | 1 s |
 | `lakeshore336_logs/` | full readout (`*.csv`) and fast temperature file (`*_fast.csv`) | 5 s / 3 s |
 | `ami1700_logs/` | level, fill levels, state, valve, alarms, events (mode changes) | `poll_seconds` |
-| `awg_logs/` | AMC 527 source state (output, mode, frequency, drive, last command), commands sent from the monitor, DNP run start/end | on change |
+| `awg_logs/` | AMC 527 source state (output, mode, frequency, drive, last command, AWG link ok/down), commands sent from the monitor, DNP run start/end | on change |
 
 A new file starts every 24 h. Files are gzipped 2 days after their last write
 and deleted after 365 days (`COMPRESS_AFTER_DAYS`, `DELETE_AFTER_DAYS` in

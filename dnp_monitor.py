@@ -4,19 +4,23 @@ DNP monitor for the Topspin PC (bruk800wb): MAS spin rate and pressures from
 the Bruker MAS3 controllers, and Lake Shore 336 bearing/drive temperatures,
 in one window.
 
-Left half:  one panel per MAS3 controller (both logged all the time), stacked
+Left side:  one panel per MAS3 controller (both logged all the time), stacked
             in the order of the config file. Each shows the spin rate (largest),
             bearing and drive pressures, bearing sense and frame cooling, the
             spin-rate RMSD over 10 s and 2 min, and a plot: past 24 h (left,
             2/3 of the width) and past 30 min (right, 1/3).
-Right half: at the top, the AMC 527 GHz source as the AWG server reports it
+Right side: at the top, the AMC 527 GHz source as the AWG server reports it
             (on/off, mode, frequency, drive; every 1 s) with Stop and a CW tone
             behind its own Control checkbox. Below it, Lake Shore 336 bearing
-            (A) and drive (B) temperatures with the setpoint/ramp/PID controls
-            (Control checkbox, locks after 30 s without edits), the
-            heat-exchanger LN2 level from the AMI Model 1700 with its autofill
-            start/stop levels (same kind of Control checkbox), and plots of the
-            past 24 h and 30 min.
+            (A) and drive (B) temperatures and the heat-exchanger LN2 level
+            from the AMI Model 1700, with plots of the past 24 h and 30 min.
+            The controls sit in a narrow column at the right edge: setpoint,
+            ramp, PID and heater range per output, ALL OFF, and the AMI 1700
+            autofill start/stop levels and mode, each instrument behind its
+            own Control checkbox (locks after 30 s without edits).
+The split between the sides is set at run time (and after a resize) so that
+each MAS 24 h plot is as wide as the Lake Shore plots; the MAS 30 min plot is
+half that width.
 
 Everything lives under BASE_DIR (default /home/nmrsu/dnp_monitor):
     dnp_monitor.py                 this program
@@ -38,10 +42,17 @@ login session. The program only ever submits the login and logout forms; it
 never submits any form of the Manual Rotation page.
 
 AMC 527: the status comes from the AWG server's read-only status port (1235;
-awg_dnp_server.m with the status port). Stop and CW are sent to its command
-port (1234), once each, and read back from the status. CW asks for a
-confirmation and is refused while a DNP run is in progress (dnp_active.json,
-written by the acquisition scripts); Stop asks only during a run.
+awg_dnp_server.m with the status port). The monitor keeps one connection to it
+open and asks again only after the previous answer, because the MATLAB server
+serves one status client at a time. While the server is running a command it
+does not answer; the panel then shows its last report and says the server is
+busy. NO CONNECTION is shown only after 5 s without any reading. When the
+server reports that the Keysight AWG soft front panel (SFP) is not running
+(awg_link "down"), the panel shows NO AWG with the instruction to open it.
+Stop and CW are sent to the command port (1234), once each, and read back from
+the status. CW asks for a confirmation and is refused while a DNP run is in
+progress (dnp_active.json, written by the acquisition scripts) or while the
+SFP is down; Stop asks only during a run.
 
 One copy per computer logs; starting the monitor again on the same screen
 brings the open window to the front instead.
@@ -174,12 +185,15 @@ AWG_CMD_FILE = "/opt/dnptools/awg_cmd.py"          # its HOST and PORT are used 
 AWG_POWER_CAL = "/opt/dnptools/awg_power_cal.txt"  # drive voltage (mV) -> source power (mW)
 AWG_HARD_MAX_V = 0.4                               # full drive; never more, whatever the config says
 AWG_POLL_S = 1.0                                   # status is read this often (logged only when it changes)
-AWG_STATUS_TIMEOUT_S = 2.0
+AWG_STATUS_TIMEOUT_S = 2.0                         # connecting to the status port
+AWG_STATUS_WAIT_S = 1.0                            # waiting for one reply before the next poll
+AWG_BUSY_GIVE_UP_S = 60.0                          # unanswered this long: reconnect
+AWG_DOWN_AFTER_S = 5.0                             # no reply this long: show NO CONNECTION (no flicker on one miss)
 AWG_READBACK_S = 60.0                              # a command not reported back by then is flagged
 DNP_ACTIVE_PATH = "/opt/nmrdata/dnp_active.json"   # the DNP run in progress (dnp_core.py)
 DNP_ACTIVE_STALE_S = 600
 AWG_CSV_COLUMNS = ["time_local", "unix_time", "host", "reachable", "output", "mode", "freq_ghz", "amp_v",
-                   "command", "result", "since", "from", "dnp_run", "event"]
+                   "command", "result", "since", "from", "awg_link", "dnp_run", "event"]
 
 # --- Look --------------------------------------------------------------------
 UI_FONT = "Helvetica"
@@ -1874,26 +1888,61 @@ def awg_address_from_cmd_file(path=AWG_CMD_FILE):
     return (host.group(1) if host else None), (int(port.group(1)) if port else None)
 
 
-def read_awg_status(host, port, timeout=AWG_STATUS_TIMEOUT_S):
-    """One status reading from the server's status port, as a dict."""
-    with socket.create_connection((host, port), timeout) as sock:
-        sock.settimeout(timeout)
-        sock.sendall(b"status\n")
-        data = b""
-        while b"\n" not in data:
-            chunk = sock.recv(4096)
-            if not chunk:
-                break
-            data += chunk
-            if len(data) > 65536:
-                break
-    line = data.split(b"\n", 1)[0].strip()
-    if not line:
-        raise ConnectionError("the server closed the connection without an answer")
-    status = json.loads(line.decode("utf-8", "replace"))
-    if not isinstance(status, dict):
-        raise ValueError("unexpected status reply")
-    return status
+class AwgStatusClient:
+    """One connection to the status port, kept open: "status" is sent again only after the
+    previous reply, so the server (a MATLAB tcpserver, one client at a time) is not asked to
+    take a new client every second. A connection that broke is reopened at the next read."""
+
+    def __init__(self, host, port):
+        self.host, self.port = host, port
+        self.sock = None
+        self.buf = b""
+        self.asked = None              # time.monotonic() of the request not answered yet
+
+    def close(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+        self.sock, self.buf, self.asked = None, b"", None
+
+    def waited(self):
+        return 0.0 if self.asked is None else time.monotonic() - self.asked
+
+    def read(self, wait=AWG_STATUS_WAIT_S):
+        """The status as a dict, or None while the request is unanswered (server busy with a
+        command). Raises OSError / ValueError, after closing, if the connection is broken."""
+        try:
+            if self.sock is None:
+                self.sock = socket.create_connection((self.host, self.port), AWG_STATUS_TIMEOUT_S)
+            if self.asked is None:
+                self.sock.sendall(b"status\n")
+                self.asked = time.monotonic()
+            deadline = time.monotonic() + wait
+            while b"\n" not in self.buf:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self.sock.settimeout(remaining)
+                try:
+                    chunk = self.sock.recv(4096)
+                except socket.timeout:
+                    return None
+                if not chunk:
+                    raise ConnectionError("the server closed the connection")
+                self.buf += chunk
+                if len(self.buf) > 65536:
+                    raise ValueError("unexpected reply")
+            line, self.buf = self.buf.split(b"\n", 1)
+            self.asked = None
+            status = json.loads(line.decode("utf-8", "replace").strip())
+            if not isinstance(status, dict):
+                raise ValueError("unexpected reply")
+            return status
+        except (OSError, ValueError):
+            self.close()
+            raise
 
 
 def send_awg_command(host, port, command, timeout=10.0):
@@ -1954,10 +2003,11 @@ def awg_number(value):
 
 def awg_error_text(error):
     text = "{}: {}".format(type(error).__name__, error)
-    for pattern, short in (("timed out", "no answer (server busy, or not running)"),
-                           ("refused", "connection refused (server not running, or no status port)"),
-                           ("No route", "no route to host"), ("unreachable", "network unreachable"),
-                           ("closed the connection", "closed without an answer"),
+    for pattern, short in (("timed out", "no answer when connecting"),
+                           ("refused", "connection refused"),
+                           ("No route", "no route to the AWG PC"), ("unreachable", "network unreachable"),
+                           ("closed the connection", "the server closed the connection"),
+                           ("reset by peer", "the server reset the connection"),
                            ("Expecting", "unexpected reply"), ("JSON", "unexpected reply")):
         if pattern in text:
             return short
@@ -1994,6 +2044,7 @@ class AwgLog:
                               self.host, "yes" if reachable else "no", status.get("output", ""),
                               status.get("mode", ""), num("freq_ghz"), num("amp_v"), status.get("command", ""),
                               status.get("result", ""), status.get("since", ""), status.get("from", ""),
+                              status.get("awg_link", ""),
                               run or "", event])
         self.handle.flush()
 
@@ -2015,34 +2066,54 @@ class AwgPoller(threading.Thread):
         self.wake = threading.Event()
         self.stop_event = threading.Event()
         self.log = AwgLog(folder, "{}:{}".format(cfg["host"], cfg["status_port"]))
+        self.client = AwgStatusClient(cfg["host"], cfg["status_port"])
         self.last_key = None
+        self.last_ok = None            # time.time() of the last reply
+        self.down_since = None         # time.time() of the first failure after the last reply
 
     def stop(self):
         self.stop_event.set()
         self.wake.set()
 
     def poll(self):
+        """One reading: ("reading", {epoch, status (None if none this time), error, busy_s,
+        down_since, run}). A change is logged; a failure only once it has lasted
+        AWG_DOWN_AFTER_S, so one missed reply neither flickers nor fills the log."""
         epoch = time.time()
         run = dnp_active_run()
         run_text = "{} {}".format(run.get("kind", "?"), run.get("label", "?")) if run else ""
+        status, error, busy = None, "", 0.0
         try:
-            status, error = read_awg_status(self.cfg["host"], self.cfg["status_port"]), ""
+            status = self.client.read()
+            if status is None:
+                busy = self.client.waited()
+                if busy > AWG_BUSY_GIVE_UP_S:
+                    self.client.close()
+                    error = "no reply for {:.0f} s".format(busy)
         except (OSError, ValueError) as exc:
-            status, error = None, awg_error_text(exc)
+            error = awg_error_text(exc)
+        if status is not None:
+            self.last_ok, self.down_since = epoch, None
+        elif error and self.down_since is None:
+            self.down_since = epoch
         if status is not None:
             key = ("ok",) + tuple(json.dumps(status.get(k), sort_keys=True)
-                                  for k in ("output", "mode", "freq_ghz", "amp_v", "command", "result", "since"))
-        else:
+                                  for k in ("output", "mode", "freq_ghz", "amp_v", "command", "result", "since",
+                                            "awg_link"))
+        elif error and (self.last_ok is None or epoch - self.last_ok > AWG_DOWN_AFTER_S):
             key = ("error", error)
+        else:
+            key = self.last_key[:-1] if self.last_key else ("starting",)    # busy, or a single miss
         key += (run_text,)
         if key != self.last_key:
             try:
-                self.log.write(epoch, status, status is not None, run_text,
-                               "" if status is not None else "status not readable: " + error)
+                self.log.write(epoch, status, key[0] != "error", run_text,
+                               "status not readable: " + error if key[0] == "error" else "")
             except OSError as exc:
                 print("AMC 527: could not write the log: {}".format(exc), file=sys.stderr)
             self.last_key = key
-        self.out_queue.put(("reading", {"epoch": epoch, "status": status, "error": error, "run": run}))
+        self.out_queue.put(("reading", {"epoch": epoch, "status": status, "error": error, "busy_s": busy,
+                                        "down_since": self.down_since, "run": run}))
 
     def send(self, request):
         epoch = time.time()
@@ -2080,6 +2151,7 @@ class AwgPoller(threading.Thread):
                     next_poll = time.monotonic() + AWG_POLL_S
                 self.wake.wait(max(0.05, min(AWG_POLL_S, next_poll - time.monotonic())))
         finally:
+            self.client.close()
             self.log.close()
 
 
@@ -3030,23 +3102,20 @@ class AmiPanel:
             label.pack(fill="x")
             self.lines.append(label)
 
-        # Control row
-        frame = tk.LabelFrame(control_parent, text=" LN2 autofill (AMI 1700, {}) ".format(self.cfg["ip"]),
-                              font=(UI_FONT, 10, "bold"), fg=INK, bg=PANEL_BG, padx=8, pady=0)
-        frame.pack(fill="x", padx=10, pady=(0, 4))
+        # Controls, in the Lake Shore panel's side column
+        frame = tk.LabelFrame(control_parent, text=" LN2 autofill (AMI 1700) ", font=(UI_FONT, 10, "bold"),
+                              fg=INK, bg=PANEL_BG, padx=6, pady=2)
+        frame.pack(fill="x")
         # The address is a link to the AMI web page: M-AUTOFILL / M-OPEN/CLOSE can only be switched there.
-        title = tk.Frame(frame, bg=PANEL_BG)
-        tk.Label(title, text=" LN2 autofill (AMI 1700, ", font=(UI_FONT, 10, "bold"), fg=INK,
-                 bg=PANEL_BG).pack(side="left")
-        link = tk.Label(title, text=self.cfg["ip"], font=(UI_FONT, 10, "bold underline"), fg=LINK_BLUE,
+        line = tk.Frame(frame, bg=PANEL_BG)
+        line.pack(fill="x")
+        link = tk.Label(line, text=self.cfg["ip"], font=(UI_FONT, 9, "underline"), fg=LINK_BLUE,
                         bg=PANEL_BG, cursor="hand2")
         link.pack(side="left")
         link.bind("<Button-1>", lambda event: self.open_web_page())
-        tk.Label(title, text=")   click the address for its web page (autofill mode) ", font=(UI_FONT, 9), fg=MUTED,
-                 bg=PANEL_BG).pack(side="left")
-        frame.configure(labelwidget=title)
+        tk.Label(line, text=" web page: autofill mode", font=(UI_FONT, 9), fg=MUTED, bg=PANEL_BG).pack(side="left")
         row = tk.Frame(frame, bg=PANEL_BG)
-        row.pack(fill="x")
+        row.pack(fill="x", pady=(2, 0))
         self.box_images = make_checkbox_images(frame)
         self.control_var = tk.BooleanVar(master=frame, value=False)
         self.control_toggle = tk.Checkbutton(
@@ -3058,32 +3127,38 @@ class AmiPanel:
         self.control_toggle.pack(side="left")
         self.lock_label = tk.Label(row, text="Locked", font=(UI_FONT, 10), fg=MUTED, bg=PANEL_BG, width=12, anchor="w")
         self.lock_label.pack(side="left", padx=(8, 0))
+        row = tk.Frame(frame, bg=PANEL_BG)
+        row.pack(fill="x", pady=(4, 1))
         self.fields = {}
-        for key, title in (("start", "Fill start (%)"), ("stop", "Fill stop (%)")):
-            tk.Label(row, text=title, font=(UI_FONT, 10), fg=MUTED, bg=PANEL_BG).pack(side="left", padx=(10, 4))
-            field = Field(row, 6, on_activity=self.field_activity, on_change=lambda text: self.field_activity())
+        for index, (key, title) in enumerate((("start", "Fill start %"), ("stop", "stop %"))):
+            tk.Label(row, text=title, font=(UI_FONT, 9), fg=MUTED, bg=PANEL_BG).pack(
+                side="left", padx=(0 if index == 0 else 8, 3))
+            field = Field(row, 5, on_activity=self.field_activity, on_change=lambda text: self.field_activity())
             field.set_active(False)
             field.entry.pack(side="left")
             self.fields[key] = field
-        self.apply_button = tk.Button(row, text="Apply", font=(UI_FONT, 11, "bold"), width=6, state="disabled",
+        self.apply_button = tk.Button(row, text="Apply", font=(UI_FONT, 10, "bold"), width=5, state="disabled",
                                       bg=DISABLED_BG, command=self.apply)
-        self.apply_button.pack(side="left", padx=(12, 0))
-        tk.Label(row, text="Mode", font=(UI_FONT, 10), fg=MUTED, bg=PANEL_BG).pack(side="left", padx=(18, 4))
+        self.apply_button.pack(side="right")
+        row = tk.Frame(frame, bg=PANEL_BG)
+        row.pack(fill="x", pady=(1, 0))
+        tk.Label(row, text="Mode", font=(UI_FONT, 9), fg=MUTED, bg=PANEL_BG).pack(side="left", padx=(0, 4))
         segment = tk.Frame(row, bg=PANEL_BG)
         segment.pack(side="left")
         self.mode_var = tk.StringVar(master=frame, value="")
         self.mode_buttons = []
         for key, text in AMI_MODES:
             radio = tk.Radiobutton(segment, text=text, variable=self.mode_var, value=key, indicatoron=False, width=4,
-                                   font=(UI_FONT, 10, "bold"), fg=ERROR_RED if key == "off" else INK,
+                                   font=(UI_FONT, 9, "bold"), fg=ERROR_RED if key == "off" else INK,
                                    selectcolor=LOCKED_SELECTED, bg=DISABLED_BG, state="disabled",
                                    highlightthickness=2, highlightbackground=PANEL_BG, highlightcolor=INK,
                                    command=self.mode_clicked, cursor="hand2")
-            radio.pack(side="left", padx=1)
+            radio.pack(side="left", padx=(0, 1))
             self.mode_buttons.append((key, radio))
         self.note = tk.Label(frame, text="Control off · values update every {:g} s · locks after {} s without edits".format(
-            self.cfg["poll_seconds"], CONTROL_IDLE_SECONDS), anchor="w", font=(UI_FONT, 9), fg=MUTED, bg=PANEL_BG, width=1)
-        self.note.pack(fill="x")
+            self.cfg["poll_seconds"], CONTROL_IDLE_SECONDS), anchor="nw", font=(UI_FONT, 9), fg=MUTED, bg=PANEL_BG,
+            width=1, wraplength=290, justify="left", height=3)
+        self.note.pack(fill="x", pady=(2, 0))
 
         self.poller = AmiPoller(self.cfg, Path(app.args.base_dir) / AMI_LOG_SUBDIR, self.queue, self.controls)
         self.poller.start()
@@ -3344,6 +3419,61 @@ AWG_ON_COLOR = "#c2410c"        # microwaves on
 AWG_UNKNOWN_COLOR = "#b26a00"
 
 
+def awg_clock(value):
+    """'11:16:17' for today, else '2026-12-08 11:16:17'; value: epoch or the server's
+    'yyyy-mm-dd HH:MM:SS' text."""
+    try:
+        when = datetime.fromtimestamp(value) if isinstance(value, (int, float)) else \
+            datetime.strptime(str(value), "%Y-%m-%d %H:%M:%S")
+    except (ValueError, OSError, OverflowError):
+        return str(value)
+    return when.strftime("%H:%M:%S" if when.date() == datetime.now().date() else "%Y-%m-%d %H:%M:%S")
+
+
+def awg_describe(status, cal):
+    """(badge, badge colour, detail, detail colour, sub, sub colour) for one status report."""
+    output = status.get("output", "unknown")
+    mode = str(status.get("mode", "") or "")
+    command = str(status.get("command", "") or "")
+    result = str(status.get("result", "") or "")
+    since = awg_clock(status.get("since", "?"))
+    sender = " from {}".format(status["from"]) if status.get("from") else ""
+    failed = bool(command) and result != "done"
+    if status.get("awg_link") == "down":
+        return ("NO AWG", ERROR_RED,
+                "The AWG server cannot reach the AWG: the Keysight AWG SFP is not running (since {})".format(
+                    awg_clock(status.get("awg_link_since") or since)), ERROR_RED,
+                "On the AWG PC: click the Keysight AWG SFP (soft front panel) icon on the taskbar and wait "
+                "until it has started. Commands fail until then.", ERROR_RED)
+    if output == "on":
+        parts = [mode.upper()]
+        freqs = status.get("freq_ghz")
+        if isinstance(freqs, list) and len(freqs) > 1:
+            parts.append(" / ".join("{:.4f}".format(f) for f in freqs) + " GHz")
+        elif awg_number(freqs) is not None:
+            parts.append("{:.4f} GHz".format(awg_number(freqs)))
+        amp = awg_number(status.get("amp_v"))
+        if amp is not None:
+            power = awg_power_mw(cal, amp)
+            parts.append("{:.3f} V".format(amp) + (" (~{:.0f} mW)".format(power) if power is not None else ""))
+        return ("MW ON", AWG_ON_COLOR, "  ·  ".join(parts), AWG_ON_COLOR,
+                "On since {}: '{}'{}".format(since, command, sender), MUTED)
+    if output == "off":
+        if failed:
+            return ("MW OFF", OK_GREEN, "Muted after '{}' failed".format(command), INK,
+                    "{} ({}{})".format(result, since, sender), ERROR_RED)
+        return ("MW OFF", OK_GREEN, "Muted by '{}' at {}{}".format(command or "stop", since, sender), INK,
+                "The AWG output is off.", MUTED)
+    if not command:
+        return ("MW ?", AWG_UNKNOWN_COLOR,
+                "Not known: the AWG server restarted at {} and has had no command since".format(since), INK,
+                "The AWG keeps playing whatever it played before the restart. To be sure the microwaves "
+                "are off: tick Control, press STOP.", AWG_UNKNOWN_COLOR)
+    return ("MW ?", AWG_UNKNOWN_COLOR, "Not known: '{}' failed and so did the mute".format(command), INK,
+            "{} ({}{}). Press STOP to try again; check the server window on the AWG PC.".format(
+                result, since, sender), ERROR_RED)
+
+
 class AwgPanel:
     """Status of the 527 GHz source as the AWG server reports it, every AWG_POLL_S s, and two
     actions behind the Control switch (locks after CONTROL_IDLE_SECONDS without edits): CW at a
@@ -3357,6 +3487,7 @@ class AwgPanel:
         self.controls = ControlState()
         self.queue = queue.Queue()
         self.latest = None
+        self.good = None                 # (last status the server sent, time.time() it came)
         self.awaiting = None             # command sent, not yet reported back by the server
         self._editable = None
         self.cal = load_awg_power_cal()
@@ -3380,7 +3511,7 @@ class AwgPanel:
 
         row = tk.Frame(self.frame, bg=PANEL_BG, padx=10, pady=2)
         row.pack(fill="x")
-        self.badge = tk.Label(row, text="---", font=(UI_FONT, 20, "bold"), fg=MUTED, bg=PANEL_BG, width=10, anchor="w")
+        self.badge = tk.Label(row, text="---", font=(UI_FONT, 20, "bold"), fg=MUTED, bg=PANEL_BG, width=13, anchor="w")
         self.badge.pack(side="left")
         info = tk.Frame(row, bg=PANEL_BG)
         info.pack(side="left", fill="x", expand=True)
@@ -3453,6 +3584,8 @@ class AwgPanel:
                 break
             if kind == "reading":
                 self.latest = payload
+                if payload["status"] is not None:
+                    self.good = (payload["status"], payload["epoch"])
             elif kind == "sent":
                 if payload["ok"] and self.awaiting is not None and not self.awaiting["readback"]:
                     self.awaiting = None
@@ -3469,12 +3602,26 @@ class AwgPanel:
         self.update_readout()
         self.refresh_controls()
 
-    def status(self):
-        """The last status if it is fresh, else None."""
+    def link_state(self):
+        """'starting', 'live', 'busy' (connected, the server has not answered for a while:
+        it is running a command), or 'down' (no connection for AWG_DOWN_AFTER_S)."""
         latest = self.latest
-        if latest is None or latest["status"] is None or time.time() - latest["epoch"] > 5 * AWG_POLL_S + 3:
+        if latest is None:
+            return "starting"
+        if latest["status"] is not None:
+            return "live"
+        recent = self.good is not None and time.time() - self.good[1] <= AWG_DOWN_AFTER_S
+        if latest["error"]:
+            return "live" if recent else "down"
+        if self.good is None:
+            return "busy"
+        return "busy" if latest["busy_s"] > 3 * AWG_POLL_S else "live"
+
+    def status(self):
+        """The server's last report, unless the connection is down."""
+        if self.good is None or self.link_state() in ("down", "starting"):
             return None
-        return latest["status"]
+        return self.good[0]
 
     def run(self):
         return self.latest["run"] if self.latest is not None else None
@@ -3510,50 +3657,32 @@ class AwgPanel:
             self.run_label.configure(text=run_text)
         if latest is None:
             return
-        if status is None:
-            badge, colour = "NO STATUS", ERROR_RED
-            detail = "AWG server status not readable: {}".format(latest["error"] or "no fresh reading")
-            sub = ("Is awg_dnp_server running on the AWG PC, in the version with the status port {}? "
-                   "Stop still sends 'stop' to port {}.".format(self.cfg["status_port"], self.cfg["port"]))
+        state = self.link_state()
+        status = self.status()
+        sub_colour = MUTED
+        if state == "down":
+            badge, colour, detail_colour = "NO CONNECTION", ERROR_RED, ERROR_RED
+            since = self.good[1] if self.good is not None else latest.get("down_since") or latest["epoch"]
+            detail = "No status from the AWG server since {}: {}".format(awg_clock(since), latest["error"])
+            sub = ("Check that awg_dnp_server is running on the AWG PC ({}), in the version with the status "
+                   "port {}. STOP still sends 'stop' to port {}.".format(self.cfg["host"], self.cfg["status_port"],
+                                                                         self.cfg["port"]))
+        elif status is None:
+            badge, colour, detail_colour = "WAITING", AWG_UNKNOWN_COLOR, INK
+            detail = "Connected; waiting for the AWG server's first reply"
+            sub = "The server answers between commands; it may be running one now."
         else:
-            output = status.get("output", "unknown")
-            mode = status.get("mode", "")
-            freq, amp = awg_number(status.get("freq_ghz")), awg_number(status.get("amp_v"))
-            if output == "on":
-                badge, colour = "MW ON", AWG_ON_COLOR
-                parts = [mode.upper()]
-                if isinstance(status.get("freq_ghz"), list) and len(status["freq_ghz"]) > 1:
-                    parts.append(" / ".join("{:.4f}".format(f) for f in status["freq_ghz"]) + " GHz")
-                elif freq is not None:
-                    parts.append("{:.4f} GHz".format(freq))
-                if amp is not None:
-                    power = awg_power_mw(self.cal, amp)
-                    parts.append("{:.3f} V".format(amp) + (" (~{:.0f} mW)".format(power) if power is not None else ""))
-                detail = "  ·  ".join(parts)
-            elif output == "off":
-                badge, colour, detail = "MW OFF", OK_GREEN, "AWG muted"
-            else:
-                badge, colour = "UNKNOWN", AWG_UNKNOWN_COLOR
-                detail = "output not known (server restarted, or a failed mute): send Stop or CW to set it"
-            result = status.get("result", "")
-            sub = "since {} · last command '{}' {}{}".format(
-                status.get("since", "?"), status.get("command", ""), result,
-                " from {}".format(status["from"]) if status.get("from") else "")
-            if result not in ("", "done") and not result.startswith("server started"):
-                colour_sub = ERROR_RED
-            else:
-                colour_sub = MUTED
-            if self.sub.cget("fg") != colour_sub:
-                self.sub.configure(fg=colour_sub)
+            badge, colour, detail, detail_colour, sub, sub_colour = awg_describe(status, self.cal)
+            if state == "busy":
+                sub = ("AWG server busy (running a command): no reply for {:.0f} s. Shown: its last report, "
+                       "{}.".format(latest["busy_s"], awg_clock(self.good[1])))
+                sub_colour = AWG_UNKNOWN_COLOR
         if self.badge.cget("text") != badge or self.badge.cget("fg") != colour:
             self.badge.configure(text=badge, fg=colour)
-        detail_colour = ERROR_RED if status is None else (AWG_ON_COLOR if badge == "MW ON" else INK)
         if self.detail.cget("text") != detail or self.detail.cget("fg") != detail_colour:
             self.detail.configure(text=detail, fg=detail_colour)
-        if self.sub.cget("text") != sub:
-            self.sub.configure(text=sub)
-            if status is None:
-                self.sub.configure(fg=MUTED)
+        if self.sub.cget("text") != sub or self.sub.cget("fg") != sub_colour:
+            self.sub.configure(text=sub, fg=sub_colour)
 
     # ---- control ---------------------------------------------------------------------
 
@@ -3591,7 +3720,8 @@ class AwgPanel:
 
     def refresh_controls(self):
         enabled = self.controls.enabled and self.awaiting is None and self.poller is not None
-        cw_ok = enabled and not self.run() and self.status() is not None
+        cw_ok = enabled and not self.run() and self.status() is not None and \
+            self.status().get("awg_link") != "down"
         state = (cw_ok, enabled)
         if state == self._editable:
             return
@@ -3629,6 +3759,8 @@ class AwgPanel:
             status = self.status()
             if status is None:
                 raise ValueError("No status from the AWG server: CW is not sent without a read-back")
+            if status.get("awg_link") == "down":
+                raise ValueError("The AWG is not connected: open the Keysight AWG SFP on the AWG PC first")
             try:
                 freq = float(self.fields["freq"].text)
                 amp = float(self.fields["amp"].text)
@@ -3720,8 +3852,8 @@ class LakeShorePanel:
         self.result = [0]
 
         self._build(parent)
-        self.ami = AmiPanel(app, self.readouts_frame, 2, self.frame) if args.ami["enabled"] else None
-        self.plot = PlotCanvas(app, self.frame, 2, 1, margins=(64, 58, 24, 40, 0, 70), figsize=(8, 5))
+        self.ami = AmiPanel(app, self.readouts_frame, 2, self.side) if args.ami["enabled"] else None
+        self.plot = PlotCanvas(app, self.main, 2, 1, margins=(64, 58, 24, 40, 0, 70), figsize=(8, 5))
         self.plot.frame.pack(fill="both", expand=True)
         self._build_plots(*self.plot.axes)
         self.plot.add_trace_toggles([("A", "bearing", CHANNELS[0][2]), ("B", "drive", CHANNELS[1][2]),
@@ -3768,7 +3900,18 @@ class LakeShorePanel:
                                       width=22, anchor="e")
         self.interval_note.grid(row=1, column=0, columnspan=2, sticky="e")
 
-        readouts = tk.Frame(self.frame, padx=10, pady=4, bg=PANEL_BG)
+        # Two columns under the banner: readouts and plots (main), and the controls (side), so
+        # the plots get the height the control rows used to take.
+        columns = tk.Frame(self.frame, bg=PANEL_BG)
+        columns.pack(fill="both", expand=True)
+        columns.columnconfigure(0, weight=1)
+        columns.rowconfigure(0, weight=1)
+        self.main = tk.Frame(columns, bg=PANEL_BG)
+        self.main.grid(row=0, column=0, sticky="nsew")
+        self.side = tk.Frame(columns, bg=PANEL_BG)
+        self.side.grid(row=0, column=1, sticky="ns", padx=(2, 6), pady=(4, 4))
+
+        readouts = tk.Frame(self.main, padx=10, pady=4, bg=PANEL_BG)
         readouts.pack(fill="x")
         self.readouts_frame = readouts
         if args.ami["enabled"]:               # third column: AMI 1700 LN2 level (AmiPanel)
@@ -3783,9 +3926,9 @@ class LakeShorePanel:
             title_row.pack(fill="x")
             badge = tk.Label(title_row, text="", font=(UI_FONT, 9, "bold"), width=13, bg="white", fg=MUTED)
             badge.pack(side="left", pady=(2, 0))
-            tk.Label(title_row, text="{} temperature ({})".format(name.capitalize(), channel),
+            tk.Label(title_row, text="{} ({})".format(name.capitalize(), channel),
                      font=(UI_FONT, 11), bg="white").pack(side="right")
-            big = tk.Label(box, text="---", anchor="e", font=(UI_FONT, 34, "bold"), fg=color, bg="white", width=9)
+            big = tk.Label(box, text="---", anchor="e", font=(UI_FONT, 30, "bold"), fg=color, bg="white", width=8)
             big.pack(fill="x")
             sub = tk.Label(box, text="", anchor="e", font=(UI_FONT, 10), fg=MUTED, bg="white", width=1,
                            height=2, justify="right")
@@ -3793,21 +3936,22 @@ class LakeShorePanel:
             self.readouts[channel] = (big, sub, color)
             self.heater_badges[channel] = badge
 
-        status_row = tk.Frame(self.frame, bg=PANEL_BG, padx=10)
+        status_row = tk.Frame(self.main, bg=PANEL_BG, padx=10)
         status_row.pack(fill="x")
         self.live_badge = tk.Label(status_row, text="", font=(UI_FONT, 9, "bold"), width=7, bg=PANEL_BG, fg="white")
         self.live_badge.pack(side="left", padx=(0, 8))
         self.status_label = tk.Label(status_row, text="", anchor="w", font=(UI_FONT, 10),
                                      bg=PANEL_BG, justify="left", width=1)
         self.status_label.pack(side="left", fill="x", expand=True)
-        self.timing_label = tk.Label(self.frame, text="", anchor="nw", font=(UI_FONT, 8), fg=MUTED,
-                                     padx=10, bg=PANEL_BG, justify="left", wraplength=820, width=1, height=2)
+        self.timing_label = tk.Label(self.main, text="", anchor="nw", font=(UI_FONT, 8), fg=MUTED,
+                                     padx=10, bg=PANEL_BG, justify="left", wraplength=820, width=1, height=1)
         self.timing_label.pack(fill="x")
 
-        # Setpoint / ramp / PID controls, with the Control switch that unlocks them
-        box = tk.LabelFrame(self.frame, text=" Setpoint / ramp / PID ", font=(UI_FONT, 11, "bold"),
-                            fg=INK, bg=PANEL_BG, padx=8, pady=2)
-        box.pack(fill="x", padx=10, pady=(4, 4))
+        # Setpoint / ramp / PID controls in the side column, one block per output, with the
+        # Control switch that unlocks them
+        box = tk.LabelFrame(self.side, text=" Setpoint / ramp / PID ", font=(UI_FONT, 10, "bold"),
+                            fg=INK, bg=PANEL_BG, padx=6, pady=2)
+        box.pack(fill="x", pady=(0, 6))
         header = tk.Frame(box, bg=PANEL_BG)
         header.pack(fill="x")
         self.box_images = make_checkbox_images(self.frame)
@@ -3815,68 +3959,69 @@ class LakeShorePanel:
         self.control_toggle = tk.Checkbutton(
             header, text="  Control", variable=self.control_var, command=self.toggle_control,
             image=self.box_images[0], selectimage=self.box_images[1], compound="left", indicatoron=False,
-            font=(UI_FONT, 13, "bold"), fg=INK, bg=PANEL_BG, activebackground=PANEL_BG, activeforeground=INK,
+            font=(UI_FONT, 12, "bold"), fg=INK, bg=PANEL_BG, activebackground=PANEL_BG, activeforeground=INK,
             selectcolor=PANEL_BG, relief="flat", offrelief="flat", overrelief="flat", borderwidth=0,
             highlightthickness=0, cursor="hand2")
         self.control_toggle.pack(side="left")
         self.lock_timer_label = tk.Label(header, text="Locked", font=(UI_FONT, 10), fg=MUTED, bg=PANEL_BG,
-                                         width=14, anchor="w")
+                                         width=12, anchor="w")
         self.lock_timer_label.pack(side="left", padx=(8, 0))
-        tk.Label(header, text="locks after 30 s without edits · ramp in K/min, 0 = off · range sent with Apply",
-                 font=(UI_FONT, 8), fg=MUTED, bg=PANEL_BG).pack(side="right")
 
-        grid = tk.Frame(box, bg=PANEL_BG)
-        grid.pack(fill="x", pady=(2, 0))
-        headings = (("Target (K)", 8), ("Ramp (K/min)", 7), ("P", 6), ("I", 6), ("D", 5))
-        for column, (heading, _) in enumerate(headings, start=1):
-            tk.Label(grid, text=heading, font=(UI_FONT, 10), fg=MUTED, bg=PANEL_BG, padx=0).grid(
-                row=0, column=column, sticky="e", padx=(4, 7))       # flush with the digits, not the border
-        tk.Label(grid, text="Heater range", font=(UI_FONT, 10), fg=MUTED, bg=PANEL_BG).grid(row=0, column=6, padx=(8, 0))
-        for row, (channel, name, color) in enumerate(CHANNELS, start=1):
-            self.pid_labels[channel] = tk.Label(grid, text=f"{name} · awaiting controller", fg=color, bg=PANEL_BG,
-                                                font=(UI_FONT, 9), justify="left", anchor="nw", width=26, height=3)
-            self.pid_labels[channel].grid(row=row, column=0, sticky="w", pady=2)
+        small = (UI_FONT, 9)
+        for channel, name, color in CHANNELS:
+            block = tk.Frame(box, bg=PANEL_BG)
+            block.pack(fill="x", pady=(5, 0))
+            self.pid_labels[channel] = tk.Label(block, text=f"{name} · awaiting controller", fg=color, bg=PANEL_BG,
+                                                font=(UI_FONT, 9, "bold"), justify="left", anchor="w")
+            self.pid_labels[channel].pack(fill="x")
             self.control_fields[channel] = {}
-            for column, (key, (_, width)) in enumerate(zip(("SP", "R", "P", "I", "D"), headings), start=1):
-                widget = Field(grid, width, on_activity=self.field_activity,
-                               on_change=lambda text: self.field_activity())
-                widget.set_active(False)
-                widget.entry.grid(row=row, column=column, padx=4, sticky="e")
-                self.control_fields[channel][key] = widget
-            var = tk.IntVar(master=grid, value=-1)
-            segment = tk.Frame(grid, bg=PANEL_BG)
-            segment.grid(row=row, column=6, padx=(8, 0))
+            for keys in ((("SP", "Target K", 7), ("R", "Ramp K/min", 5)),
+                         (("P", "P", 5), ("I", "I", 5), ("D", "D", 5))):
+                line = tk.Frame(block, bg=PANEL_BG)
+                line.pack(fill="x", pady=1)
+                for index, (key, title, width) in enumerate(keys):
+                    tk.Label(line, text=title, font=small, fg=MUTED, bg=PANEL_BG).pack(
+                        side="left", padx=(0 if index == 0 else 8, 3))
+                    widget = Field(line, width, on_activity=self.field_activity,
+                                   on_change=lambda text: self.field_activity())
+                    widget.set_active(False)
+                    widget.entry.pack(side="left")
+                    self.control_fields[channel][key] = widget
+            line = tk.Frame(block, bg=PANEL_BG)
+            line.pack(fill="x", pady=(1, 0))
+            var = tk.IntVar(master=line, value=-1)
             buttons = []
             for code, text in HEATER_RANGES:
-                radio = tk.Radiobutton(segment, text=text, variable=var, value=code, indicatoron=False, width=4,
-                                       font=(UI_FONT, 10, "bold"), fg=ERROR_RED if code == 0 else INK,
+                radio = tk.Radiobutton(line, text=text, variable=var, value=code, indicatoron=False, width=4,
+                                       font=(UI_FONT, 9, "bold"), fg=ERROR_RED if code == 0 else INK,
                                        selectcolor=LOCKED_SELECTED, bg=DISABLED_BG, state="disabled",
                                        highlightthickness=2, highlightbackground=PANEL_BG, highlightcolor=INK,
                                        command=self.range_clicked, cursor="hand2")
-                radio.pack(side="left", padx=1)
+                radio.pack(side="left", padx=(0, 1))
                 buttons.append(radio)
             self.range_vars[channel] = var
             self.range_buttons[channel] = buttons
-            button = tk.Button(grid, text="Apply", font=(UI_FONT, 11, "bold"), width=6, state="disabled",
+            button = tk.Button(line, text="Apply", font=(UI_FONT, 10, "bold"), width=5, state="disabled",
                                bg=DISABLED_BG, command=lambda c=channel: self.apply_channel(c))
-            button.grid(row=row, column=7, padx=(8, 0))
+            button.pack(side="right")
             self.apply_buttons[channel] = button
         # Styled after the 336's front-panel ALL OFF key; works only while Control is on
         self.all_off_button = tk.Button(
-            grid, text="ALL OFF", font=(UI_FONT, 11, "bold"), fg="white", bg=ALL_OFF_DIM,
+            box, text="ALL OFF  (both heaters)", font=(UI_FONT, 11, "bold"), fg="white", bg=ALL_OFF_DIM,
             activebackground=ALL_OFF_PRESSED, activeforeground="white", disabledforeground="#fbe3e1",
             relief="raised", borderwidth=3, pady=1, state="disabled", cursor="hand2", command=self.all_off)
-        self.all_off_button.grid(row=len(CHANNELS) + 1, column=6, sticky="ew", padx=(8, 0), pady=(2, 0))
-
+        self.all_off_button.pack(fill="x", pady=(8, 2))
         self.control_note = tk.Label(box, text="Control off · values update automatically",
-                                     anchor="nw", font=(UI_FONT, 10), fg=MUTED, bg=PANEL_BG,
-                                     wraplength=780, justify="left", width=1, height=2)
+                                     anchor="nw", font=small, fg=MUTED, bg=PANEL_BG,
+                                     wraplength=290, justify="left", width=1, height=3)
         self.control_note.pack(fill="x", pady=(2, 0))
+        tk.Label(box, text="Ramp 0 = off. Heater range is sent with Apply. Locks after {} s without "
+                 "edits.".format(CONTROL_IDLE_SECONDS), anchor="w", font=(UI_FONT, 8), fg=MUTED, bg=PANEL_BG,
+                 wraplength=290, justify="left").pack(fill="x")
 
     def _build_plots(self, ax_long, ax_short):
         self.panels = []
-        for ax, title in ((ax_long, "Bearing (A) / drive (B), past 24 h"),
-                          (ax_short, "Past 30 min")):
+        for ax, title in ((ax_long, "Past 24 h"), (ax_short, "Past 30 min")):
             heater_ax = ax.twinx()
             heater_ax.tick_params(labelsize=8)
             ax.set_zorder(heater_ax.get_zorder() + 1)   # temperatures drawn over the heater traces
@@ -4374,9 +4519,14 @@ class MonitorApp:
 
         body = tk.Frame(root, bg=PANEL_BG)
         body.pack(fill="both", expand=True, padx=4, pady=4)
-        body.columnconfigure(0, weight=1, uniform="column")
-        body.columnconfigure(1, weight=1, uniform="column")
+        # MAS | AMC 527, Lake Shore, LN2. Starts at 40:60; match_plot_widths() then moves the
+        # split so the MAS 24 h plots are as wide as the Lake Shore plots.
+        body.columnconfigure(0, weight=400, uniform="column")
+        body.columnconfigure(1, weight=600, uniform="column")
         body.rowconfigure(0, weight=1)
+        self.body = body
+        self._split_pending = False
+        body.bind("<Configure>", lambda event: self.schedule_split())
 
         left = tk.Frame(body, bg=PANEL_BG)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 3))
@@ -4584,6 +4734,36 @@ class MonitorApp:
         self.compact_links = []
         self.root.deiconify()
         self.root.lift()
+
+    def schedule_split(self, delay=200):
+        if not self._split_pending:
+            self._split_pending = True
+            self.root.after(delay, self.match_plot_widths)
+
+    def match_plot_widths(self):
+        """Move the MAS | right-half split so each MAS 24 h plot is as wide as the Lake Shore
+        plots (the 30 min plot is half of it: width ratios 2:1). The plot margins are fixed in
+        pixels, so with M + L the two canvas widths (their sum does not change with the split):
+            (2/3) (M - MAS margins) = L - Lake Shore margins."""
+        self._split_pending = False
+        if not self.mas or self.closing:
+            return
+        mas_width = self.mas[0].plot.canvas.get_tk_widget().winfo_width()
+        ls_width = self.ls.plot.canvas.get_tk_widget().winfo_width()
+        columns = [self.body.grid_bbox(column, 0)[2] for column in (0, 1)]
+        if min(mas_width, ls_width) < 100 or min(columns) < 100:
+            return
+        m_left, m_right, _, _, m_gap, _ = self.mas[0].plot.margins
+        l_left, l_right = self.ls.plot.margins[:2]
+        total = mas_width + ls_width
+        target = (3 * (total - l_left - l_right) + 2 * (m_left + m_right + m_gap)) / 5
+        delta = target - mas_width
+        if abs(delta) <= 2:
+            return
+        share = min(0.7, max(0.25, (columns[0] + delta) / float(sum(columns))))
+        self.body.columnconfigure(0, weight=int(round(share * 1000)))
+        self.body.columnconfigure(1, weight=1000 - int(round(share * 1000)))
+        self.schedule_split(400)          # check again once the figures have been resized
 
     def bring_to_front(self):
         """Another start on this screen: show this window instead (the compact one if it is open)."""
