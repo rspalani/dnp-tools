@@ -165,8 +165,8 @@ on the same screen brings the open window to the front; on another screen
   Lake Shore readouts (bearing A, drive B, LN2 level) and plots, with all Lake
   Shore and LN2 autofill controls in a narrow column at the right edge. The
   split between left and right is set when the window opens (and after a
-  resize) so that each MAS 24 h plot is as wide as the Lake Shore plots; the
-  MAS 30 min plot is half that width.
+  resize) so that the two MAS plots together (24 h and 30 min, widths 3:2)
+  are as wide as one Lake Shore plot.
 - **AMC 527 panel** (top right): the source state as the AWG server reports it,
   every second, with the mode, frequency, drive (and the power from
   `awg_power_cal.txt`), the last command, when, and from where. Only changes
@@ -187,9 +187,16 @@ on the same screen brings the open window to the front; on another screen
     server is busy (after 60 s without an answer: NO CONNECTION). The monitor keeps one status connection open, because the
     MATLAB server serves one status client at a time.
 
+  The box at the right end, *Recent commands*, lists the last 4 commands the
+  server reported, newest first, with the time each one finished, whoever sent
+  it (monitor or TopSpin). A command that did not end in `done` is red and
+  marked *failed*. After a restart of the monitor the box is filled from
+  `awg_logs/`. The monitor reads the status once a second, so of two commands
+  finished within the same second only the second one is listed.
+
   With **Control** ticked:
-  - **CW on** sends `cw <GHz> <V>` after a confirmation (default No). Frequency
-    and drive are checked against `cw_min_ghz`..`cw_max_ghz` and `max_amp_v`.
+  - **CW on** sends `cw <GHz> <V>` at once (no confirmation). Frequency and
+    drive are checked against `cw_min_ghz`..`cw_max_ghz` and `max_amp_v`.
     Not available while a DNP run is in progress, without a status reading, or
     while the SFP is down.
   - **STOP** sends `stop` at once; while a DNP run is in progress it asks first

@@ -8,7 +8,7 @@ Left side:  one panel per MAS3 controller (both logged all the time), stacked
             in the order of the config file. Each shows the spin rate (largest),
             bearing and drive pressures, bearing sense and frame cooling, the
             spin-rate RMSD over 10 s and 2 min, and a plot: past 24 h (left,
-            2/3 of the width) and past 30 min (right, 1/3).
+            3/5 of the width) and past 30 min (right, 2/5).
 Right side: at the top, the AMC 527 GHz source as the AWG server reports it
             (on/off, mode, frequency, drive; every 1 s) with Stop and a CW tone
             behind its own Control checkbox. Below it, Lake Shore 336 bearing
@@ -19,8 +19,7 @@ Right side: at the top, the AMC 527 GHz source as the AWG server reports it
             autofill start/stop levels and mode, each instrument behind its
             own Control checkbox (locks after 30 s without edits).
 The split between the sides is set at run time (and after a resize) so that
-each MAS 24 h plot is as wide as the Lake Shore plots; the MAS 30 min plot is
-half that width.
+the two MAS plots together are as wide as one Lake Shore plot.
 
 Everything lives under BASE_DIR (default /home/nmrsu/dnp_monitor):
     dnp_monitor.py                 this program
@@ -50,9 +49,11 @@ busy. NO CONNECTION is shown only after 5 s without any reading. When the
 server reports that the Keysight AWG soft front panel (SFP) is not running
 (awg_link "down"), the panel shows NO AWG with the instruction to open it.
 Stop and CW are sent to the command port (1234), once each, and read back from
-the status. CW asks for a confirmation and is refused while a DNP run is in
-progress (dnp_active.json, written by the acquisition scripts) or while the
-SFP is down; Stop asks only during a run.
+the status. CW is sent at once (Control must be ticked) and is refused while
+a DNP run is in progress (dnp_active.json, written by the acquisition scripts)
+or while the SFP is down; Stop asks only during a run. A box at the right end
+of the panel lists the last 4 commands the server reported (from any sender),
+filled from awg_logs when the monitor starts.
 
 One copy per computer logs; starting the monitor again on the same screen
 brings the open window to the front instead.
@@ -190,6 +191,7 @@ AWG_STATUS_WAIT_S = 1.0                            # waiting for one reply befor
 AWG_BUSY_GIVE_UP_S = 60.0                          # unanswered this long: reconnect
 AWG_DOWN_AFTER_S = 5.0                             # no reply this long: show NO CONNECTION (no flicker on one miss)
 AWG_READBACK_S = 60.0                              # a command not reported back by then is flagged
+AWG_HISTORY_N = 4                                  # commands shown in the "Recent commands" box
 DNP_ACTIVE_PATH = "/opt/nmrdata/dnp_active.json"   # the DNP run in progress (dnp_core.py)
 DNP_ACTIVE_STALE_S = 600
 AWG_CSV_COLUMNS = ["time_local", "unix_time", "host", "reachable", "output", "mode", "freq_ghz", "amp_v",
@@ -2908,7 +2910,7 @@ class MasPanel:
         self.status_label.pack(fill="x")
 
         self.plot = PlotCanvas(app, self.frame, 1, 2, margins=(80, 26, 22, 38, 68, 0),
-                               width_ratios=[2, 1], figsize=(8, 2.6))
+                               width_ratios=[3, 2], figsize=(8, 2.6))
         self.plot.frame.pack(fill="both", expand=True)
         self.ax_long, self.ax_short = self.plot.axes
         self.line_long, = self.ax_long.plot([], [], color=self.color, linewidth=1)
@@ -2957,7 +2959,10 @@ class MasPanel:
                 got_new = True
             elif kind == "file":
                 self.log_error = ""
-                self.banner_detail.configure(text="log: {}    {}".format(Path(payload).name, self.history_note))
+                log_name = Path(payload).name
+                if log_name.startswith(self.name + "_"):
+                    log_name = log_name[len(self.name) + 1:]
+                self.banner_detail.configure(text="log: {}    {}".format(log_name, self.history_note))
             elif kind == "log_error":
                 self.log_error = payload
         self._update_readout()
@@ -3445,10 +3450,10 @@ def awg_describe(status, cal):
     failed = bool(command) and result != "done"
     if status.get("awg_link") == "down":
         return ("NO AWG", ERROR_RED,
-                "The AWG server cannot reach the AWG: the Keysight AWG SFP is not running (since {})".format(
+                "The Keysight AWG SFP is not running (since {})".format(
                     awg_clock(status.get("awg_link_since") or since)), ERROR_RED,
-                "On the AWG PC: click the Keysight AWG SFP (soft front panel) icon on the taskbar and wait "
-                "until it has started. Commands fail until then.", ERROR_RED)
+                "On the AWG PC, open the Keysight AWG SFP (soft front panel) from the taskbar. Commands "
+                "fail until it has started.", ERROR_RED)
     if output == "on":
         parts = [mode.upper()]
         freqs = status.get("freq_ghz")
@@ -3471,19 +3476,51 @@ def awg_describe(status, cal):
     if not command:
         return ("MW ?", AWG_UNKNOWN_COLOR,
                 "Not known: the AWG server restarted at {} and has had no command since".format(since), INK,
-                "The AWG keeps playing whatever it played before the restart. To be sure the microwaves "
-                "are off: tick Control, press STOP.", AWG_UNKNOWN_COLOR)
+                "The AWG keeps playing whatever it played before the restart. To be sure it is off: "
+                "tick Control, press STOP.", AWG_UNKNOWN_COLOR)
     return ("MW ?", AWG_UNKNOWN_COLOR, "Not known: '{}' failed and so did the mute".format(command), INK,
-            "{} ({}{}). Press STOP to try again; check the server window on the AWG PC.".format(
+            "Press STOP to try again; see the server window on the AWG PC. {} ({}{})".format(
                 result, since, sender), ERROR_RED)
 
 
+def awg_history_time(value):
+    """'13:37:12' for today, '12-08 13:37' for an earlier day; value: the server's
+    'yyyy-mm-dd HH:MM:SS' text."""
+    try:
+        when = datetime.strptime(str(value), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return str(value)[:11]
+    return when.strftime("%H:%M:%S" if when.date() == datetime.now().date() else "%m-%d %H:%M")
+
+
+def load_awg_history(folder, count=AWG_HISTORY_N):
+    """The last `count` commands in the newest awg_logs files, as [(since, command, result)],
+    oldest first, so the box is filled right after a restart of the monitor."""
+    entries = OrderedDict()
+    try:
+        files = sorted(Path(folder).glob("awg_*.csv"))[-2:]
+    except OSError:
+        return []
+    for path in files:
+        try:
+            with open(str(path), newline="") as handle:
+                for row in csv.DictReader(handle):
+                    command = (row.get("command") or "").strip()
+                    if command:
+                        key = (row.get("since") or "", command)
+                        entries.pop(key, None)
+                        entries[key] = row.get("result") or ""
+        except (OSError, csv.Error, UnicodeDecodeError):
+            continue
+    return [(since, command, result) for (since, command), result in entries.items()][-count:]
+
+
 class AwgPanel:
-    """Status of the 527 GHz source as the AWG server reports it, every AWG_POLL_S s, and two
-    actions behind the Control switch (locks after CONTROL_IDLE_SECONDS without edits): CW at a
-    frequency and drive voltage (with a confirmation; not while a DNP run is in progress), and
-    Stop (a confirmation only while a DNP run is in progress). Each command is sent once and
-    read back from the server's status."""
+    """Status of the 527 GHz source as the AWG server reports it, every AWG_POLL_S s, the last
+    AWG_HISTORY_N commands the server reported, and two actions behind the Control switch (locks
+    after CONTROL_IDLE_SECONDS without edits): CW at a frequency and drive voltage (sent at once;
+    not while a DNP run is in progress), and Stop (a confirmation only while a DNP run is in
+    progress). Each command is sent once and read back from the server's status."""
 
     def __init__(self, app, parent):
         self.app = app
@@ -3494,6 +3531,8 @@ class AwgPanel:
         self.good = None                 # (last status the server sent, time.time() it came)
         self.awaiting = None             # command sent, not yet reported back by the server
         self._editable = None
+        self.history = deque(load_awg_history(Path(app.args.base_dir) / AWG_LOG_SUBDIR), maxlen=AWG_HISTORY_N)
+        self._history_shown = None
         self.cal = load_awg_power_cal()
         self.address_note = ""
         if not self.cfg["host"]:
@@ -3513,7 +3552,25 @@ class AwgPanel:
             "  · " + self.address_note if self.address_note else ""),
             font=(UI_FONT, 9), fg="#c9d4e2", bg=INK).pack(side="left", pady=(3, 0))
 
-        row = tk.Frame(self.frame, bg=PANEL_BG, padx=10, pady=2)
+        body = tk.Frame(self.frame, bg=PANEL_BG)
+        body.pack(fill="x")
+        # Recent commands (as the server reported them), at the right end of the panel
+        hist = tk.Frame(body, relief="groove", borderwidth=2, bg="white", padx=6, pady=1)
+        hist.pack(side="right", fill="y", padx=(6, 8), pady=(3, 3))
+        tk.Label(hist, text="Recent commands", font=(UI_FONT, 9, "bold"), fg=MUTED, bg="white",
+                 anchor="w").grid(row=0, column=0, columnspan=2, sticky="w")
+        self.history_labels = []
+        for index in range(AWG_HISTORY_N):
+            when = tk.Label(hist, text="", font=(UI_FONT, 9), fg=MUTED, bg="white", width=11, anchor="w")
+            when.grid(row=index + 1, column=0, sticky="w")
+            what = tk.Label(hist, text="", font=(UI_FONT, 9, "bold" if index == 0 else "normal"), fg=INK,
+                            bg="white", width=24, anchor="w")
+            what.grid(row=index + 1, column=1, sticky="w")
+            self.history_labels.append((when, what))
+        left = tk.Frame(body, bg=PANEL_BG)
+        left.pack(side="left", fill="both", expand=True)
+
+        row = tk.Frame(left, bg=PANEL_BG, padx=10, pady=2)
         row.pack(fill="x")
         self.badge = tk.Label(row, text="---", font=(UI_FONT, 20, "bold"), fg=MUTED, bg=PANEL_BG, width=13, anchor="w")
         self.badge.pack(side="left")
@@ -3528,7 +3585,7 @@ class AwgPanel:
                                   anchor="w", width=1)
         self.run_label.pack(fill="x")
 
-        ctl = tk.Frame(self.frame, bg=PANEL_BG, padx=10)
+        ctl = tk.Frame(left, bg=PANEL_BG, padx=10)
         ctl.pack(fill="x")
         self.box_images = make_checkbox_images(self.frame)
         self.control_var = tk.BooleanVar(master=self.frame, value=False)
@@ -3555,7 +3612,7 @@ class AwgPanel:
                                      bg=ALL_OFF_DIM, fg="white", activebackground=ALL_OFF_PRESSED,
                                      activeforeground="white", disabledforeground="#f7dcda", command=self.stop_clicked)
         self.stop_button.pack(side="left", padx=(24, 0))
-        self.note = tk.Label(self.frame, text="Control off · CW {:g}-{:g} GHz, drive up to {:g} V · locks after {} s "
+        self.note = tk.Label(left, text="Control off · CW {:g}-{:g} GHz, drive up to {:g} V · locks after {} s "
                              "without edits".format(self.cfg["cw_min_ghz"], self.cfg["cw_max_ghz"],
                                                     self.cfg["max_amp_v"], CONTROL_IDLE_SECONDS),
                              anchor="w", font=(UI_FONT, 9), fg=MUTED, bg=PANEL_BG, padx=10, width=1)
@@ -3590,6 +3647,7 @@ class AwgPanel:
                 self.latest = payload
                 if payload["status"] is not None:
                     self.good = (payload["status"], payload["epoch"])
+                    self.note_history(payload["status"])
             elif kind == "sent":
                 if payload["ok"] and self.awaiting is not None and not self.awaiting["readback"]:
                     self.awaiting = None
@@ -3604,7 +3662,35 @@ class AwgPanel:
         self.check_readback()
         self.expire()
         self.update_readout()
+        self.update_history()
         self.refresh_controls()
+
+    def note_history(self, status):
+        command = str(status.get("command", "") or "").strip()
+        if not command:
+            return
+        entry = (str(status.get("since", "") or ""), command, str(status.get("result", "") or ""))
+        for index, (since, old_command, _) in enumerate(self.history):
+            if (since, old_command) == entry[:2]:
+                self.history[index] = entry
+                return
+        self.history.append(entry)
+
+    def update_history(self):
+        """Newest first, in bold; a command that did not end in 'done' is red with 'failed'."""
+        shown = tuple(reversed(self.history))
+        if shown == self._history_shown:
+            return
+        self._history_shown = shown
+        for index, (when, what) in enumerate(self.history_labels):
+            if index < len(shown):
+                since, command, result = shown[index]
+                failed = result != "done"
+                when.configure(text=awg_history_time(since))
+                what.configure(text=command + ("  failed" if failed else ""), fg=ERROR_RED if failed else INK)
+            else:
+                when.configure(text="")
+                what.configure(text="---" if index == 0 and not shown else "", fg=MUTED)
 
     def link_state(self):
         """'starting', 'live', 'busy' (connected, the server has not answered for a while:
@@ -3668,9 +3754,8 @@ class AwgPanel:
             badge, colour, detail_colour = "NO CONNECTION", ERROR_RED, ERROR_RED
             since = self.good[1] if self.good is not None else latest.get("down_since") or latest["epoch"]
             detail = "No status from the AWG server since {}: {}".format(awg_clock(since), latest["error"])
-            sub = ("Check that awg_dnp_server is running on the AWG PC ({}), in the version with the status "
-                   "port {}. STOP still sends 'stop' to port {}.".format(self.cfg["host"], self.cfg["status_port"],
-                                                                         self.cfg["port"]))
+            sub = ("Is awg_dnp_server running on the AWG PC ({}, status port {})? STOP still sends 'stop' "
+                   "to port {}.".format(self.cfg["host"], self.cfg["status_port"], self.cfg["port"]))
         elif status is None:
             badge, colour, detail_colour = "WAITING", AWG_UNKNOWN_COLOR, INK
             detail = "Connected; waiting for the AWG server's first reply"
@@ -3707,7 +3792,7 @@ class AwgPanel:
                     self.fields["freq"].set_val("{:.4f}".format(freq))
                 if amp is not None:
                     self.fields["amp"].set_val("{:g}".format(amp))
-            self.message("Control on · CW on asks before it sends; Stop sends at once" if not self.run()
+            self.message("Control on · CW on and STOP send at once" if not self.run()
                          else "Control on · a DNP run is in progress: CW is off; Stop asks first")
         else:
             self.message("Control off")
@@ -3775,18 +3860,7 @@ class AwgPanel:
             limit = min(self.cfg["max_amp_v"], AWG_HARD_MAX_V, awg_number(status.get("amp_max_v")) or AWG_HARD_MAX_V)
             if not 0 < amp <= limit + 1e-9:
                 raise ValueError("Drive must be above 0 and at most {:g} V".format(limit))
-            command = "cw {:.4f} {:.3f}".format(freq, amp)
-            power = awg_power_mw(self.cal, amp)
-            self.controls.touch()
-            if not messagebox.askyesno(
-                    "Microwaves on?",
-                    "Switch the microwaves ON?\n\nCW at {:.4f} GHz, drive {:.3f} V{}.\n\nThe AWG server is sent "
-                    "'{}'. The source stays on until Stop (or the next DNP run).".format(
-                        freq, amp, " (about {:.0f} mW)".format(power) if power is not None else "", command),
-                    icon="warning", default="no", parent=self.app.root):
-                self.message("CW not sent")
-                return
-            self.submit(command)
+            self.submit("cw {:.4f} {:.3f}".format(freq, amp))
         except ValueError as exc:
             self.message(str(exc), error=True)
 
@@ -4524,7 +4598,7 @@ class MonitorApp:
         body = tk.Frame(root, bg=PANEL_BG)
         body.pack(fill="both", expand=True, padx=4, pady=4)
         # MAS | AMC 527, Lake Shore, LN2. Starts at 40:60; match_plot_widths() then moves the
-        # split so the MAS 24 h plots are as wide as the Lake Shore plots.
+        # split so the two MAS plots together are as wide as one Lake Shore plot.
         body.columnconfigure(0, weight=400, uniform="column")
         body.columnconfigure(1, weight=600, uniform="column")
         body.rowconfigure(0, weight=1)
@@ -4745,10 +4819,10 @@ class MonitorApp:
             self.root.after(delay, self.match_plot_widths)
 
     def match_plot_widths(self):
-        """Move the MAS | right-half split so each MAS 24 h plot is as wide as the Lake Shore
-        plots (the 30 min plot is half of it: width ratios 2:1). The plot margins are fixed in
-        pixels, so with M + L the two canvas widths (their sum does not change with the split):
-            (2/3) (M - MAS margins) = L - Lake Shore margins."""
+        """Move the MAS | right-half split so the two MAS plots together (24 h and 30 min, width
+        ratios 3:2) are as wide as one Lake Shore plot. The plot margins are fixed in pixels, so
+        with M + L the two canvas widths (their sum does not change with the split):
+            M - MAS margins = L - Lake Shore margins."""
         self._split_pending = False
         if not self.mas or self.closing:
             return
@@ -4760,7 +4834,7 @@ class MonitorApp:
         m_left, m_right, _, _, m_gap, _ = self.mas[0].plot.margins
         l_left, l_right = self.ls.plot.margins[:2]
         total = mas_width + ls_width
-        target = (3 * (total - l_left - l_right) + 2 * (m_left + m_right + m_gap)) / 5
+        target = (total - l_left - l_right + m_left + m_right + m_gap) / 2.0
         delta = target - mas_width
         if abs(delta) <= 2:
             return
