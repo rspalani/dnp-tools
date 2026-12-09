@@ -3446,7 +3446,7 @@ def awg_describe(status, cal):
     command = str(status.get("command", "") or "")
     result = str(status.get("result", "") or "")
     since = awg_clock(status.get("since", "?"))
-    sender = " from {}".format(status["from"]) if status.get("from") else ""
+    sender = " from {}".format(status["from"]) if status.get("from") not in (None, "", "?") else ""
     failed = bool(command) and result != "done"
     if status.get("awg_link") == "down":
         return ("NO AWG", ERROR_RED,
@@ -3739,7 +3739,7 @@ class AwgPanel:
                 end = datetime.fromtimestamp(float(run.get("expected_end"))).strftime("%H:%M")
             except (TypeError, ValueError):
                 end = "?"
-            run_text = "DNP run in progress: {} {}, expnos {}-{}, ends ~{}. CW is off; Stop asks first.".format(
+            run_text = "DNP run in progress: {} {}, expnos {}-{}, ends ~{}. Controls locked except STOP.".format(
                 run.get("kind", "?"), run.get("label", "?"), run.get("first", "?"), run.get("last", "?"), end)
         else:
             run_text = ""
@@ -3793,7 +3793,7 @@ class AwgPanel:
                 if amp is not None:
                     self.fields["amp"].set_val("{:g}".format(amp))
             self.message("Control on · CW on and STOP send at once" if not self.run()
-                         else "Control on · a DNP run is in progress: CW is off; Stop asks first")
+                         else "Control on · DNP run in progress: only STOP is available, and it asks first")
         else:
             self.message("Control off")
         self.refresh_controls()
