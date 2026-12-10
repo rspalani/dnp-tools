@@ -20,7 +20,7 @@ the newest line for a run and field is what the window shows. The file is plain 
 the whole history of corrections stays readable, and a correction is undone by editing the
 field back.
 
-Cells in blue were edited (hover for who, when and what run.txt says). Cells in orange are
+The Edit window lists the run's earlier edits. Cells in orange are
 worth a look: a rotor that is not in rotors.txt (the rotor log's sheet names), or a value that the
 hand-written run log gives differently (the log value is offered in the Edit window).
 The list rescans every minute, so a run that is going on shows up and its status changes.
