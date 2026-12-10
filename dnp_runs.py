@@ -236,6 +236,18 @@ def load_runs(root, edits_path, runlog_path, known):
     return runs
 
 
+def edit_history(path, run_id):
+    """The edits of one run, oldest first, one line each: '2026-12-10 16:40  Ravi  rotor: C3-1 -> C1-1'."""
+    out = []
+    names = dict(FIELDS)
+    for line in (cat.read_text(path) or "").splitlines():
+        f = line.split("\t")
+        if line.startswith("#") or len(f) < 6 or f[2] != run_id:
+            continue
+        out.append("%s  %s  %s: %s \u2192 %s" % (f[0][:16], f[1], names.get(f[3], f[3]), f[4] or "(empty)", f[5] or "(empty)"))
+    return out
+
+
 def read_rotors(path):
     """Known rotor labels (lower case) from rotors.txt; one per line, '#' comments."""
     out = set()
@@ -297,7 +309,7 @@ def run_window(args, known):
     big.configure(size=14, weight="bold")
 
     BG, STRIPE, HEAD_BG = "#ffffff", "#f3f5f8", "#e3e7ee"
-    EDITED_FG, WARN_BG, GREY = "#1452b8", "#ffd9a8", "#666666"
+    WARN_BG, GREY = "#ffd9a8", "#666666"
     STATUS_FG = {"Done": "#1b7a2e", "Running": "#c00000", "Stopped": "#b35900", "Unfinished": GREY}
     # (key, heading, width px, wrap)
     COLS = [("date", "Date / time", 132, False), ("type", "Type", 100, False),
@@ -306,6 +318,11 @@ def run_window(args, known):
             ("temp", "Temp.", 58, False), ("dataset", "Dataset", 150, True),
             ("status", "Status", 82, False), ("notes", "Notes", 160, True), ("act", "", 136, False)]
     PADX = 5
+    # the widths above fit the fonts of Windows; wider fonts (the Linux PC's) get all columns scaled
+    scale = max(1.0, font.measure("Freq. profile ON/OFF loop Diamond P1 center") / 268.0,
+                bold.measure("2026-12-10  12:47") / 106.0)
+    COLS = [(k, h, int(w * scale + 0.5), wr) for k, h, w, wr in COLS]
+    root.geometry("%dx%d" % (min(int(1500 * scale), root.winfo_screenwidth() - 40), 860))
 
     state = {"runs": [], "rows": [], "sig": None, "who": ""}
     try:
@@ -422,8 +439,8 @@ def run_window(args, known):
         root.bind_all(seq, wheel)
 
     foot = tk.Label(root, anchor="w", fg=GREY, font=small, padx=10, pady=4,
-                    text="Edits are saved in %s (one line per change); run.txt and the data are never changed.   "
-                         "Blue = edited, orange = worth a look (hover for details)." % args.edits)
+                    text="Orange = worth a look: a rotor that is not in the rotor log, or a value the hand-written run log "
+                         "gives differently (hover for details).   Edits are kept in %s; run.txt is never changed." % args.edits)
     foot.pack(fill="x")
 
     # ---- rows
@@ -489,8 +506,6 @@ def run_window(args, known):
             if key == "status":
                 fg = STATUS_FG.get(text, "#000")
                 f = bold
-            if key in r["edited"]:
-                fg = EDITED_FG
             if key == "dataset":
                 fg = GREY
             if wrap:
@@ -624,8 +639,13 @@ def run_window(args, known):
         tk.Label(d, text="Your name", font=font).grid(row=row + 1, column=0, sticky="w")
         who = tk.StringVar(value=state["who"])
         tk.Entry(d, textvariable=who, width=20, font=font).grid(row=row + 1, column=1, sticky="w")
+        hist = edit_history(args.edits, r["run_id"])
+        if hist:
+            tk.Label(d, text="Earlier edits", font=bold).grid(row=row + 2, column=0, columnspan=4, sticky="w", pady=(12, 0))
+            tk.Label(d, text="\n".join(hist[-6:]), font=small, fg=GREY, justify="left", anchor="w").grid(
+                row=row + 3, column=0, columnspan=4, sticky="w")
         btns = tk.Frame(d)
-        btns.grid(row=row + 2, column=0, columnspan=4, sticky="e", pady=(14, 0))
+        btns.grid(row=row + 4, column=0, columnspan=4, sticky="e", pady=(14, 0))
 
         def norm(k, s):
             s = s.strip()
@@ -668,6 +688,10 @@ def run_window(args, known):
                     pass
             d.destroy()
             reload(force=True)
+            if ch:
+                count_l.configure(text="Saved: " + "; ".join("%s %s \u2192 %s" % (dict(FIELDS)[k], o or "(empty)", n or "(empty)")
+                                                            for k, o, n in ch))
+                root.after(8000, refilter)
 
         tk.Button(btns, text="Cancel", width=10, command=d.destroy, font=font).pack(side="right", padx=(8, 0))
         tk.Button(btns, text="Save", width=10, command=save, font=bold).pack(side="right")
@@ -685,7 +709,7 @@ def run_window(args, known):
         def shots():
             shot(root, args.screenshot)
             if args.screenshot_edit is not None:
-                r = [x for x in state["runs"] if x["hint"]][args.screenshot_edit]
+                r = [x for x in state["runs"] if x["run_id"].startswith(args.screenshot_edit)][0]
                 edit_dialog(r)
                 root.after(800, lambda: (shot(root.winfo_children()[-1], args.screenshot.replace(".png", "_edit.png")),
                                          root.destroy()))
@@ -714,7 +738,7 @@ def main(argv=None):
     ap.add_argument("--search", help="start with this text in the search box")
     ap.add_argument("--list", action="store_true", help="print the table instead of opening the window")
     ap.add_argument("--screenshot", help=argparse.SUPPRESS)
-    ap.add_argument("--screenshot-edit", type=int, help=argparse.SUPPRESS)
+    ap.add_argument("--screenshot-edit", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     known = read_rotors(a.rotors_file) or set(x.lower() for x in SHORTLIST.split(","))
     if a.list:
