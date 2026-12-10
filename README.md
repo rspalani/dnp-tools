@@ -39,11 +39,17 @@ and the newest line for a run and field is what the list shows (in blue; hover f
 when, and what run.txt says). To undo a correction, edit the field back; the history
 stays in the file.
 
-**Orange cells** are worth a look: a rotor that is not one of the known rotors
-(c-1-1, c-1-3, a-5-1, zirconia; `--rotors` to change), or a rotor, MAS rate or
-temperature that the hand-written run log (`~/Desktop/dnp-run-log.txt`) gives
-differently. The log's value is offered in the Edit window (one click fills it in),
-but nothing is changed until someone saves.
+**Rotors** are written as the sheet names of the rotor log (Jiaming's Google Sheet):
+C1-3, A5-1, AB13-1. Any spelling is accepted when typed or read from run.txt (c-1-3,
+c1-3, C1_3 all become C1-3). The Edit window's list offers a short list (C1-1, C1-3,
+C1-4, A5-1, zirconia; `--shortlist`) plus every rotor already used in a run; any other
+label can be typed in. [`rotors.txt`](rotors.txt) has every label in the sheet; add a
+line there when a new rotor is made.
+
+**Orange cells** are worth a look: a rotor that is not in `rotors.txt` (such as C3-1,
+which does not exist), or a rotor, MAS rate or temperature that the hand-written run log
+(`~/Desktop/dnp-run-log.txt`) gives differently. The log's value is offered in the Edit
+window (one click fills it in), but nothing is changed until someone saves.
 
 `python3 /opt/dnptools/dnp_runs/dnp_runs.py --list` prints the same table in a terminal.
 `update.sh` installs it (`/opt/dnptools/dnp_runs/`, `/usr/local/bin/dnp_runs`, and the

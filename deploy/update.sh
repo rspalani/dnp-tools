@@ -173,6 +173,7 @@ for f in dnp_monitor.py dnp_logviewer.py; do install_file "$MON_SRC/$f" "$MONITO
 # the run list: its program, the command dnp_runs, and the desktop icon (once)
 install_file "$MON_SRC/dnp_runs.py" "$RUNS"
 install_file "$MON_SRC/workbench/dnp_catalog.py" "$RUNS"
+install_file "$MON_SRC/rotors.txt" "$RUNS"
 install_file "$MON_SRC/launch/dnp_runs" "$BIN"
 [ $DRY -eq 0 ] && [ -e "$BIN/dnp_runs" ] && $SUDO chmod 755 "$BIN/dnp_runs"
 if [ -d "$DESKTOP" ] && [ ! -e "$DESKTOP/dnp_runs.desktop" ]; then

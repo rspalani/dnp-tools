@@ -50,9 +50,9 @@ import re
 import sys
 import time
 
-KNOWN_ROTORS = "c-1-1,c-1-3,a-5-1,zirconia"
+KNOWN_ROTORS = "C1-1,C1-3,C1-4,A5-1,zirconia"
 RUN_ID_RE = re.compile(r"(\d{8}-\d{6})_([A-Za-z0-9_-]+?)_e(\d+)")
-ROTOR_RE = re.compile(r"\b([a-z])-?(\d+)-(\d+)\b", re.I)     # c-1-3, also c1-4 (normalised to c-1-4)
+ROTOR_RE = re.compile(r"\b([a-z]{1,3})-?(\d+)[-_](\d+)\b", re.I)  # c-1-3, c1-4, AB13_1: written C1-3, C1-4, AB13-1
 MAS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*kHz", re.I)
 TEMP_K_RE = re.compile(r"(\d+(?:\.\d+)?)\s*K\b")
 TYPES = ("fs", "buildup", "decay", "powdep", "chirp2d", "onoff")
@@ -66,6 +66,18 @@ COLUMNS = ["status", "review", "type", "run_id", "date", "dataset", "expnos", "r
 
 
 # ---------------------------------------------------------------------------- parsing
+def rotor_name(text):
+    """A rotor label written as the rotor log's sheet names: c-1-3, c1-3, C1_3 -> C1-3;
+    ab13_1 -> AB13-1; zirconia / ZrO2 -> zirconia. Anything else is returned stripped."""
+    t = (text or "").strip()
+    m = re.match(r"^([a-z]{1,3})-?(\d+)[-_](\d+)$", t, re.I)
+    if m:
+        return "%s%s-%s" % (m.group(1).upper(), m.group(2), m.group(3))
+    if re.match(r"^(zirconia|zro2)$", t, re.I):
+        return "zirconia"
+    return t
+
+
 def parse_conditions(text):
     """(rotor, mas_khz, temp) from free text such as
     '13 kHz MAS, 1.3 mm (c-1-3) Diamond rotor, RT' or '1.3mm zirconia rotor, 100 K'."""
@@ -73,7 +85,7 @@ def parse_conditions(text):
     rotor = ""
     m = ROTOR_RE.search(text)
     if m:
-        rotor = "%s-%s-%s" % (m.group(1).lower(), m.group(2), m.group(3))
+        rotor = rotor_name(m.group(0))
     elif re.search(r"zirconia|ZrO2", text, re.I):
         rotor = "zirconia"
     mas = ""

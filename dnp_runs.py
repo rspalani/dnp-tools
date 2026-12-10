@@ -21,7 +21,7 @@ the whole history of corrections stays readable, and a correction is undone by e
 field back.
 
 Cells in blue were edited (hover for who, when and what run.txt says). Cells in orange are
-worth a look: a rotor that is not one of the known rotors (--rotors), or a value that the
+worth a look: a rotor that is not in rotors.txt (the rotor log's sheet names), or a value that the
 hand-written run log gives differently (the log value is offered in the Edit window).
 The list rescans every minute, so a run that is going on shows up and its status changes.
 """
@@ -46,7 +46,8 @@ ROOT = "/opt/nmrdata"
 EDITS = "/opt/nmrdata/dnp_run_edits.tsv"
 RUNLOG = os.path.expanduser("~/Desktop/dnp-run-log.txt")
 VIEWER = "/opt/dnptools/dnp_viewer.py"
-ROTORS = "c-1-1,c-1-3,a-5-1,zirconia"
+ROTORS_FILE = os.path.join(HERE, "rotors.txt")      # every rotor label (the rotor log's sheet names)
+SHORTLIST = "C1-1,C1-3,C1-4,A5-1,zirconia"          # always offered in the Edit window's list
 NAME_FILE = os.path.expanduser("~/.dnp_runs_name")
 RUNNING_QUIET_S = 3 * 3600      # no end line and run.txt changed within this: 'Running'
 
@@ -217,7 +218,7 @@ def load_runs(root, edits_path, runlog_path, known):
                     {"rotor": "rotor", "mas_khz": "MAS", "temp": "temperature"}[k], logv[k],
                     " kHz" if k == "mas_khz" else "")
         if val["rotor"] and val["rotor"].lower() not in known:
-            hint["rotor"] = ("%s is not one of the known rotors (%s)" % (val["rotor"], ", ".join(sorted(known)))
+            hint["rotor"] = ("%s is not a rotor in the rotor log (rotors.txt)" % val["rotor"]
                              + ("; " + hint["rotor"] if "rotor" in hint else ""))
         elif not val["rotor"]:
             hint["rotor"] = "No rotor in run.txt" + ("; " + hint["rotor"] if "rotor" in hint else "")
@@ -233,6 +234,27 @@ def load_runs(root, edits_path, runlog_path, known):
         })
     runs.sort(key=lambda r: r["started"] or datetime.datetime.min, reverse=True)
     return runs
+
+
+def read_rotors(path):
+    """Known rotor labels (lower case) from rotors.txt; one per line, '#' comments."""
+    out = set()
+    for line in (cat.read_text(path) or "").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            out.add(cat.rotor_name(line).lower())
+    return out
+
+
+def rotor_choices(runs, known, shortlist):
+    """The Edit window's list: the shortlist and every known rotor already used in a run
+    (so a rotor typed in once is offered from then on). Any other value can be typed."""
+    names = [cat.rotor_name(x) for x in shortlist.split(",") if x.strip()]
+    for r in runs:
+        v = r["val"].get("rotor", "")
+        if v and v.lower() in known and v not in names:
+            names.append(v)
+    return sorted(set(names), key=lambda n: (n == "zirconia", n))
 
 
 def open_viewer(viewer, run):
@@ -580,7 +602,7 @@ def run_window(args, known):
             v = tk.StringVar(value=r["val"].get(k, ""))
             vars_[k] = v
             if k == "rotor":
-                e = ttk.Combobox(d, textvariable=v, values=sorted(known))
+                e = ttk.Combobox(d, textvariable=v, values=rotor_choices(state["runs"], known, args.shortlist))
             elif k == "temp":
                 e = ttk.Combobox(d, textvariable=v, values=["RT", "100 K"])
             else:
@@ -614,7 +636,7 @@ def run_window(args, known):
             if k == "mas_khz":
                 s = re.sub(r"\s*khz$", "", s, flags=re.I)
             if k == "rotor":
-                s = s.lower()
+                s = cat.rotor_name(s)
             return s
 
         def save():
@@ -687,13 +709,14 @@ def main(argv=None):
     ap.add_argument("--edits", default=EDITS, help="file the edits are appended to (default %s)" % EDITS)
     ap.add_argument("--runlog", default=RUNLOG, help="hand-written run log (default %s)" % RUNLOG)
     ap.add_argument("--viewer", default=VIEWER, help="viewer started by 'Open' (default %s)" % VIEWER)
-    ap.add_argument("--rotors", default=ROTORS, help="known rotors, comma-separated (default %s)" % ROTORS)
+    ap.add_argument("--rotors-file", default=ROTORS_FILE, help="known rotor labels, one per line (default %s)" % ROTORS_FILE)
+    ap.add_argument("--shortlist", default=SHORTLIST, help="rotors always offered in the Edit window (default %s)" % SHORTLIST)
     ap.add_argument("--search", help="start with this text in the search box")
     ap.add_argument("--list", action="store_true", help="print the table instead of opening the window")
     ap.add_argument("--screenshot", help=argparse.SUPPRESS)
     ap.add_argument("--screenshot-edit", type=int, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
-    known = set(x.strip().lower() for x in a.rotors.split(",") if x.strip())
+    known = read_rotors(a.rotors_file) or set(x.lower() for x in SHORTLIST.split(","))
     if a.list:
         print_list(load_runs(a.root, a.edits, a.runlog, known))
         return
