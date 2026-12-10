@@ -592,6 +592,7 @@ SETTINGS = [
     ("RUN_LABEL",        REQUIRED),   # short name in the run id; default: <name> of fs_<name>.py
     ("SAMPLE",           ""),
     ("MAS_INFO",         ""),
+    ("MAS_CONTROLLER",   "MAS3-test-stand"),   # the MAS3 spinning the sample (its folder in the monitor's mas_logs)
     ("DATA_DIR",         ""),         # "" (with DATA_NAME "") = the dataset open in TopSpin
     ("DATA_NAME",        ""),
     ("POWER",            REQUIRED),
@@ -628,6 +629,7 @@ BU_SETTINGS = [
     ("RUN_LABEL",        REQUIRED),   # short name in the run id; default: bu_<name> of bu_<name>.py
     ("SAMPLE",           ""),
     ("MAS_INFO",         ""),
+    ("MAS_CONTROLLER",   "MAS3-test-stand"),   # the MAS3 spinning the sample (its folder in the monitor's mas_logs)
     ("DATA_DIR",         ""),         # "" (with DATA_NAME "") = the dataset open in TopSpin
     ("DATA_NAME",        ""),
     ("START_EXPNO",      REQUIRED),
@@ -667,6 +669,7 @@ DECAY_SETTINGS = [
     ("RUN_LABEL",        REQUIRED),   # default: decay_<name> of decay_<name>.py
     ("SAMPLE",           ""),
     ("MAS_INFO",         ""),
+    ("MAS_CONTROLLER",   "MAS3-test-stand"),   # the MAS3 spinning the sample (its folder in the monitor's mas_logs)
     ("DATA_DIR",         ""),
     ("DATA_NAME",        ""),
     ("START_EXPNO",      REQUIRED),
@@ -701,6 +704,7 @@ POWDEP_SETTINGS = [
     ("RUN_LABEL",        REQUIRED),   # default: powdep_<name> of powdep_<name>.py
     ("SAMPLE",           ""),
     ("MAS_INFO",         ""),
+    ("MAS_CONTROLLER",   "MAS3-test-stand"),   # the MAS3 spinning the sample (its folder in the monitor's mas_logs)
     ("DATA_DIR",         ""),
     ("DATA_NAME",        ""),
     ("START_EXPNO",      REQUIRED),
@@ -738,6 +742,7 @@ CHIRP2D_SETTINGS = [
     ("RUN_LABEL",        REQUIRED),   # default: chirp2d_<name> of chirp2d_<name>.py
     ("SAMPLE",           ""),
     ("MAS_INFO",         ""),
+    ("MAS_CONTROLLER",   "MAS3-test-stand"),   # the MAS3 spinning the sample (its folder in the monitor's mas_logs)
     ("DATA_DIR",         ""),
     ("DATA_NAME",        ""),
     ("START_EXPNO",      REQUIRED),
@@ -783,6 +788,7 @@ ONOFF_SETTINGS = [
     ("RUN_LABEL",        REQUIRED),   # default: <name> of onoff_<name>.py
     ("SAMPLE",           ""),
     ("MAS_INFO",         ""),
+    ("MAS_CONTROLLER",   "MAS3-test-stand"),   # the MAS3 spinning the sample (its folder in the monitor's mas_logs)
     ("DATA_DIR",         ""),
     ("DATA_NAME",        ""),
     ("START_EXPNO",      REQUIRED),
@@ -3125,6 +3131,8 @@ def run_records(c, job, source):
     def run_file_header():
         text = job["header"](run_id, ds_root, peak_str, now_str())
         text = text.replace("# columns:", "# code_version = %s\n# columns:" % code_version(), 1)
+        if str(c.get("MAS_CONTROLLER") or "").strip():
+            text = text.replace("# columns:", "# mas_controller = %s\n# columns:" % str(c["MAS_CONTROLLER"]).strip(), 1)
         text = re.sub(r"(# columns:[^\n]*)", lambda m: m.group(1) + ", zg=<time zg was sent> (last field)",
                       text, count=1)
         if off_ref_path:

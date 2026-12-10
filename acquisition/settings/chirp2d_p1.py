@@ -20,6 +20,7 @@
 
 SAMPLE   = "Diamond P1 center"
 MAS_INFO = "1.3 mm rotor, 100 K"
+MAS_CONTROLLER = "MAS3-test-stand"   # the MAS3 spinning the sample: "MAS3-test-stand" or "MAS3-above-console"
 
 DATA_DIR       = ""
 DATA_NAME      = ""
