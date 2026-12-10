@@ -269,12 +269,15 @@ def rotor_choices(runs, known, shortlist):
     return sorted(set(names), key=lambda n: (n == "zirconia", n))
 
 
-def open_viewer(viewer, run):
+def open_viewer(viewer, run, conditions=False):
+    """Starts the viewer on the run (with --conditions: the spin rate and gas temperatures
+    over the run, from the DNP monitor's logs)."""
     py = "python3" if os.name != "nt" else sys.executable
     kw = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "stdin": subprocess.DEVNULL}
     if os.name != "nt":
         kw["start_new_session"] = True
-    return subprocess.Popen([py, viewer, os.path.join(run["folder"], "run.txt")], **kw)
+    cmd = [py, viewer, os.path.join(run["folder"], "run.txt")] + (["--conditions"] if conditions else [])
+    return subprocess.Popen(cmd, **kw)
 
 
 # ---------------------------------------------------------------------------- terminal
@@ -316,13 +319,13 @@ def run_window(args, known):
             ("desc", "Description", 320, True), ("sample", "Sample", 170, True),
             ("rotor", "Rotor", 78, False), ("mas_khz", "MAS kHz", 62, False),
             ("temp", "Temp.", 58, False), ("dataset", "Dataset", 150, True),
-            ("status", "Status", 82, False), ("notes", "Notes", 160, True), ("act", "", 136, False)]
+            ("status", "Status", 82, False), ("notes", "Notes", 160, True), ("act", "", 226, False)]
     PADX = 5
     # the widths above fit the fonts of Windows; wider fonts (the Linux PC's) get all columns scaled
     scale = max(1.0, font.measure("Freq. profile ON/OFF loop Diamond P1 center") / 268.0,
                 bold.measure("2026-12-10  12:47") / 106.0)
     COLS = [(k, h, int(w * scale + 0.5), wr) for k, h, w, wr in COLS]
-    root.geometry("%dx%d" % (min(int(1500 * scale), root.winfo_screenwidth() - 40), 860))
+    root.geometry("%dx%d" % (min(int(1600 * scale), root.winfo_screenwidth() - 40), 860))
 
     state = {"runs": [], "rows": [], "sig": None, "who": ""}
     try:
@@ -491,10 +494,12 @@ def run_window(args, known):
         for i, (key, _h, w, wrap) in enumerate(COLS):
             if key == "act":
                 bf = tk.Frame(fr, bg=BG)
+                tk.Button(bf, text="Open \u25b6", font=small, padx=6, pady=1,
+                          command=lambda r=r: do_open(r)).pack(side="left", padx=(0, 4))
                 tk.Button(bf, text="Edit", font=small, padx=6, pady=1,
                           command=lambda r=r: edit_dialog(r)).pack(side="left", padx=(0, 4))
-                tk.Button(bf, text="Open \u25b6", font=small, padx=6, pady=1,
-                          command=lambda r=r: do_open(r)).pack(side="left")
+                tk.Button(bf, text="Conditions", font=small, padx=6, pady=1,
+                          command=lambda r=r: do_open(r, conditions=True)).pack(side="left")
                 bf.grid(row=0, column=i, sticky="w", padx=PADX, pady=3)
                 cells.append(bf)
                 continue
@@ -585,10 +590,11 @@ def run_window(args, known):
             print("rescan failed: %s" % e, file=sys.stderr)
         root.after(60000, tick)
 
-    def do_open(r):
+    def do_open(r, conditions=False):
         try:
-            open_viewer(args.viewer, r)
-            count_l.configure(text="opening the viewer for %s ..." % r["run_id"])
+            open_viewer(args.viewer, r, conditions)
+            count_l.configure(text="opening %s for %s ..." % ("the conditions" if conditions else "the viewer",
+                                                              r["run_id"]))
             root.after(4000, refilter)
         except Exception as e:
             messagebox.showerror("Could not start the viewer", "%s\n\n%s" % (e, args.viewer), parent=root)
@@ -639,6 +645,8 @@ def run_window(args, known):
         tk.Label(d, text="Your name", font=font).grid(row=row + 1, column=0, sticky="w")
         who = tk.StringVar(value=state["who"])
         tk.Entry(d, textvariable=who, width=20, font=font).grid(row=row + 1, column=1, sticky="w")
+        tk.Label(d, text="Not you? Write your own name. To forget the name shown, clear it and Save.",
+                 font=small, fg=GREY).grid(row=row + 1, column=2, columnspan=2, sticky="w", padx=(10, 0))
         hist = edit_history(args.edits, r["run_id"])
         if hist:
             tk.Label(d, text="Earlier edits", font=bold).grid(row=row + 2, column=0, columnspan=4, sticky="w", pady=(12, 0))
@@ -661,9 +669,6 @@ def run_window(args, known):
 
         def save():
             name = who.get().strip()
-            if not name:
-                messagebox.showwarning("Your name", "Please write your name, so the edit can be traced.", parent=d)
-                return
             ch = []
             for k, _l in FIELDS:
                 new = norm(k, vars_[k].get())
@@ -673,6 +678,20 @@ def run_window(args, known):
                         messagebox.showwarning("MAS", "MAS should be a number in kHz, e.g. 13", parent=d)
                         return
                     ch.append((k, old, new))
+            if ch and not name:
+                messagebox.showwarning("Your name", "Please write your name, so the edit can be traced.", parent=d)
+                return
+            if not ch and not name and state["who"]:
+                # name cleared and nothing else changed: forget the remembered name
+                state["who"] = ""
+                try:
+                    os.remove(NAME_FILE)
+                except OSError:
+                    pass
+                d.destroy()
+                count_l.configure(text="Name cleared; the next Edit window starts with an empty name.")
+                root.after(8000, refilter)
+                return
             if ch:
                 try:
                     append_edits(args.edits, name, r, ch)
