@@ -16,7 +16,9 @@
 #      dnp_settings under their new names (settings_<name>.py -> fs_<name>.py,
 #      buildup_<name>.py -> bu_<name>.py, the others unchanged), with their dates,
 #      unless dnp_settings already has that name; fs_settings itself is not changed,
-#   6. writes /opt/dnptools/VERSION, which every new run copies into run.txt.
+#   6. writes /opt/dnptools/VERSION, which every new run copies into run.txt,
+#   7. installs the run list (dnp_runs.py) in /opt/dnptools/dnp_runs, its command
+#      /usr/local/bin/dnp_runs, and the desktop icon "DNP runs" if it is not there yet.
 # Each backup folder gets restore.sh, which puts the replaced files back (rollback).
 # The paths can be changed with environment variables (for testing).
 
@@ -29,6 +31,9 @@ OLD_SETTINGS="${DNP_OLD_SETTINGS:-/opt/nmrdata/fs_settings}"
 INDEX="${DNP_INDEX:-/opt/nmrdata/dnp_runs.tsv}"
 OLD_INDEX="${DNP_OLD_INDEX:-/opt/nmrdata/fs_runs.tsv}"
 MONITOR="${DNP_MONITOR:-/opt/dnptools/dnp_monitor}"
+RUNS="${DNP_RUNS:-/opt/dnptools/dnp_runs}"
+BIN="${DNP_BIN:-/usr/local/bin}"
+DESKTOP="${DNP_DESKTOP:-$HOME/Desktop}"
 SUDO="${DNP_SUDO-sudo}"
 URL="https://github.com/rspalani/dnp-tools.git"
 BRANCH=main
@@ -165,6 +170,16 @@ for f in "$SRC"/settings/*.py; do install_file "$f" "$SETTINGS" keep; done
 mon_before=$changed
 for f in dnp_monitor.py dnp_logviewer.py; do install_file "$MON_SRC/$f" "$MONITOR"; done
 [ $changed -gt $mon_before ] && echo "  NOTE: the DNP monitor changed; close it and start it again (dnp_monitor)."
+# the run list: its program, the command dnp_runs, and the desktop icon (once)
+install_file "$MON_SRC/dnp_runs.py" "$RUNS"
+install_file "$MON_SRC/workbench/dnp_catalog.py" "$RUNS"
+install_file "$MON_SRC/rotors.txt" "$RUNS"
+install_file "$MON_SRC/launch/dnp_runs" "$BIN"
+[ $DRY -eq 0 ] && [ -e "$BIN/dnp_runs" ] && $SUDO chmod 755 "$BIN/dnp_runs"
+if [ -d "$DESKTOP" ] && [ ! -e "$DESKTOP/dnp_runs.desktop" ]; then
+    echo "  new:    $DESKTOP/dnp_runs.desktop (icon 'DNP runs')"
+    [ $DRY -eq 1 ] || { cp "$MON_SRC/launch/dnp_runs.desktop" "$DESKTOP/" && chmod +x "$DESKTOP/dnp_runs.desktop"; }
+fi
 [ $DRY -eq 0 ] && [ -d "$SETTINGS" ] && $SUDO chown -R nmrsu "$SETTINGS" 2>/dev/null
 
 # ---- 5. VERSION ---------------------------------------------------------------------

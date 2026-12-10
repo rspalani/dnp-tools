@@ -1,0 +1,4 @@
+#!/bin/sh
+# dnp_runs - open the list of DNP runs; installed as /usr/local/bin/dnp_runs.
+# The window runs detached from the terminal; its messages go to ~/.dnp_runs.log.
+nohup python3 /opt/dnptools/dnp_runs/dnp_runs.py "$@" >>"$HOME/.dnp_runs.log" 2>&1 &
