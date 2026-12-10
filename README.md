@@ -138,7 +138,11 @@ on the same screen brings the open window to the front; on another screen
 - **Plots**: past 24 h and past 30 min. The toolbar zooms and pans; *Follow live*
   switches back on by itself 30 s after the last zoom or pan. Under the Lake Shore
   plots, traces can be hidden for diagnosis (bearing/drive, temperature/setpoint/
-  heater); they come back by themselves after 30 s.
+  heater); they come back by themselves after 30 s. To keep them hidden longer (for
+  example only drive while the drive can is repressurized), tick *Hold view*: an
+  orange banner over the plots then says which traces are hidden and how long is
+  left, with a *Release* button. The hold ends by itself after 60 min
+  (`hold_minutes` in `[LakeShore336]` of `dnp_monitor.conf`), and all traces come back.
 - **Control** checkboxes (Lake Shore, AMI 1700): every change to an instrument
   needs Control ticked. Control locks itself after 30 s without edits. Edited
   fields turn amber until applied.

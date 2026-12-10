@@ -125,6 +125,9 @@ LONG_MAX_POINTS = 3000         # above this, 24 h traces show a min/max envelope
 NEW_FILE_EVERY_S = 24 * 3600   # all loggers start a new CSV file this often
 TRACE_HIDE_S = 30             # traces unticked under a plot come back by themselves after this
 FOLLOW_RESUME_S = 30           # "Follow live" switches itself back on after this
+HOLD_DEFAULT_MIN = 60          # "Hold view" (Lake Shore plots) releases itself after this; [LakeShore336] hold_minutes
+HOLD_MAX_MIN = 24 * 60
+HOLD_BG = "#b26a00"            # banner over the Lake Shore plots while the view is held
 COMPRESS_AFTER_DAYS = 2        # log files untouched for this long are gzipped (about 10x smaller)
 DELETE_AFTER_DAYS = 365        # log files untouched for this long are deleted
 HOUSEKEEPING_FIRST_S = 120     # first housekeeping pass this long after start-up
@@ -385,8 +388,11 @@ password = admin
 read_pressures = yes
 
 [LakeShore336]
+# hold_minutes: how long "Hold view" under the plots keeps unticked traces
+# hidden before the full view comes back by itself (1-1440, default 60)
 host = lakeshore336.example.com
 port = 7777
+hold_minutes = 60
 """ + AMI_CONFIG_TEXT
 
 
@@ -424,7 +430,7 @@ def load_config(path):
         parser.read_string(AMI_CONFIG_TEXT)
 
     controllers = OrderedDict()
-    lakeshore = {"host": LS_HOST, "port": LS_PORT}
+    lakeshore = {"host": LS_HOST, "port": LS_PORT, "hold_minutes": HOLD_DEFAULT_MIN}
     ami = dict(AMI_DEFAULTS)
     awg = dict(AWG_DEFAULTS)
     for name in parser.sections():
@@ -456,6 +462,12 @@ def load_config(path):
                 lakeshore["port"] = section.getint("port", LS_PORT)
             except ValueError:
                 fail("port must be a whole number")
+            try:
+                lakeshore["hold_minutes"] = section.getfloat("hold_minutes", HOLD_DEFAULT_MIN)
+            except ValueError:
+                fail("hold_minutes must be a number")
+            if not 1 <= lakeshore["hold_minutes"] <= HOLD_MAX_MIN:
+                fail("hold_minutes must be 1-{}".format(HOLD_MAX_MIN))
             continue
         if name.lower() == "ami1700":
             ami["ip"] = section.get("ip", AMI_DEFAULTS["ip"]).strip()
@@ -2731,7 +2743,11 @@ class PlotCanvas:
         bar.pack(side="bottom", fill="x")
         self.bar = bar
         self.trace_vars = OrderedDict()
+        self.trace_names = {}
         self.traces_back_at = None
+        self.hold_var = None            # "Hold view" checkbox (only where add_trace_toggles asks for it)
+        self.hold_until = None
+        self.hold_banner = None
         # Pack the right-hand items first so the toolbar's coordinate readout cannot squeeze them
         self.follow = tk.BooleanVar(master=self.frame, value=True)
         tk.Checkbutton(bar, text="Follow live", variable=self.follow, command=self._follow_clicked,
@@ -2772,8 +2788,12 @@ class PlotCanvas:
         if getattr(mode, "value", mode):      # zoom or pan tool active
             self.pause()
 
-    def add_trace_toggles(self, items):
-        """Checkboxes on the toolbar row that hide traces; after TRACE_HIDE_S they all come back by themselves."""
+    def add_trace_toggles(self, items, hold_minutes=None):
+        """
+        Checkboxes on the toolbar row that hide traces; after TRACE_HIDE_S they all come back by themselves.
+        With hold_minutes, a "Hold view" checkbox keeps the choice for that long instead, with a banner
+        over the plots (time left, Release) so nobody at the screen misses that traces are hidden.
+        """
         box = tk.Frame(self.bar, bg=PANEL_BG)
         box.pack(side="right", padx=(0, 8), before=self.toolbar)
         self.trace_label = tk.Label(box, text="Show:", width=13, anchor="e", fg=MUTED, bg=PANEL_BG, font=(UI_FONT, 9))
@@ -2784,6 +2804,27 @@ class PlotCanvas:
                            bg=PANEL_BG, activebackground=PANEL_BG, font=(UI_FONT, 9, "bold"), padx=0, pady=0,
                            highlightthickness=0, cursor="hand2").pack(side="left")
             self.trace_vars[key] = var
+            self.trace_names[key] = text
+        if hold_minutes:
+            self.hold_s = hold_minutes * 60.0
+            self.hold_var = tk.BooleanVar(master=box, value=False)
+            tk.Checkbutton(box, text="Hold view", variable=self.hold_var, command=self._hold_clicked,
+                           fg=PENDING_DARK, activeforeground=PENDING_DARK, bg=PANEL_BG, activebackground=PANEL_BG,
+                           font=(UI_FONT, 9, "bold"), padx=0, pady=0, highlightthickness=0,
+                           cursor="hand2").pack(side="left", padx=(12, 0))
+            # The banner is laid over the top margin of the plots (their small titles), so showing it
+            # moves nothing. It is a later sibling of the canvas, so it stays on top of it.
+            banner = tk.Frame(self.frame, bg=HOLD_BG, padx=8)
+            self.hold_text = tk.Label(banner, text="", anchor="w", fg="white", bg=HOLD_BG, font=(UI_FONT, 10, "bold"))
+            self.hold_text.pack(side="left", fill="x", expand=True)
+            tk.Button(banner, text="Release", command=self.release_hold, font=(UI_FONT, 9, "bold"), fg=INK,
+                      bg="white", activebackground="white", padx=8, pady=0, highlightthickness=0,
+                      cursor="hand2").pack(side="right", pady=2)
+            self.hold_banner = banner
+
+    @property
+    def held(self):
+        return self.hold_until is not None
 
     def trace_shown(self, key):
         var = self.trace_vars.get(key)
@@ -2791,12 +2832,53 @@ class PlotCanvas:
 
     def _traces_changed(self):
         hidden = any(not var.get() for var in self.trace_vars.values())
-        self.traces_back_at = time.monotonic() + TRACE_HIDE_S if hidden else None
-        if not hidden:
+        if self.held:
+            self.traces_back_at = None          # the hold decides when they come back
+            self._update_hold_banner()
+        else:
+            self.traces_back_at = time.monotonic() + TRACE_HIDE_S if hidden else None
+        if not hidden or self.held:
             self.trace_label.configure(text="Show:", fg=MUTED)
         self.app.request_redraw()
 
+    def _hold_clicked(self):
+        if self.hold_var.get():
+            self.hold_until = time.monotonic() + self.hold_s
+            self.traces_back_at = None
+            self.trace_label.configure(text="Show:", fg=MUTED)
+            self._update_hold_banner()
+            self.hold_banner.place(in_=self.canvas.get_tk_widget(), x=0, y=0, relwidth=1.0, height=26)
+        else:
+            self.release_hold()
+
+    def release_hold(self):
+        """End the hold (Release button, unticking Hold view, or the time is up): all traces come back."""
+        self.hold_until = None
+        if self.hold_var is not None:
+            self.hold_var.set(False)
+        if self.hold_banner is not None:
+            self.hold_banner.place_forget()
+        self.traces_back_at = None
+        for var in self.trace_vars.values():
+            var.set(True)
+        self.trace_label.configure(text="Show:", fg=MUTED)
+        self.app.request_redraw()
+
+    def _update_hold_banner(self):
+        left = max(0.0, self.hold_until - time.monotonic())
+        when = "{} min left".format(int(math.ceil(left / 60))) if left >= 60 else "{} s left".format(int(math.ceil(left)))
+        hidden = [self.trace_names[key] for key, var in self.trace_vars.items() if not var.get()]
+        what = "hidden: " + ", ".join(hidden) if hidden else "all traces shown"
+        text = "VIEW HELD   {}   ({})".format(when, what)
+        if self.hold_text.cget("text") != text:
+            self.hold_text.configure(text=text)
+
     def tick(self):
+        if self.hold_until is not None:
+            if time.monotonic() >= self.hold_until:
+                self.release_hold()
+            else:
+                self._update_hold_banner()
         if self.traces_back_at is not None:
             left = self.traces_back_at - time.monotonic()
             if left <= 0:
@@ -3950,7 +4032,8 @@ class LakeShorePanel:
         self.plot.frame.pack(fill="both", expand=True)
         self._build_plots(*self.plot.axes)
         self.plot.add_trace_toggles([("A", "bearing", CHANNELS[0][2]), ("B", "drive", CHANNELS[1][2]),
-                                     ("temp", "temp", INK), ("setpoint", "setpt", INK), ("heater", "heater", INK)])
+                                     ("temp", "temp", INK), ("setpoint", "setpt", INK), ("heater", "heater", INK)],
+                                    hold_minutes=getattr(args, "ls_hold_minutes", HOLD_DEFAULT_MIN))
 
         folder = Path(args.base_dir) / LS_LOG_SUBDIR
         history = load_lakeshore_history(folder, time.time() - LONG_SPAN_S)
@@ -5045,6 +5128,7 @@ def main():
         root.destroy()
         return 2
     args.ls_host, args.ls_port = lakeshore["host"], lakeshore["port"]
+    args.ls_hold_minutes = lakeshore["hold_minutes"]
     if created:
         print("Wrote a default configuration file: {}".format(args.config), file=sys.stderr)
     elif ami_added:

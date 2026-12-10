@@ -24,8 +24,11 @@ password = admin
 read_pressures = yes
 
 [LakeShore336]
+# hold_minutes: how long "Hold view" under the plots keeps unticked traces
+# hidden before the full view comes back by itself (1-1440, default 60)
 host = lakeshore336.example.com
 port = 7777
+hold_minutes = 60
 
 [AMI1700]
 # AMI Model 1700 LN2 level meter on the heat exchanger. Its address is assigned
