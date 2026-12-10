@@ -14,6 +14,10 @@ one frequency, and the viewer plots the enhancement against the mm-wave power
 from the source's calibration. For a chirp grid, a fifth script acquires one
 record per chirp width and chirp time at one centre frequency, plus a CW
 record, and the viewer shows the enhancement as a map over width and time.
+For an on/off loop, a sixth script acquires one ON and one OFF record every few
+minutes while a temperature or the spin rate is changed by hand, and the viewer
+plots the enhancement of each cycle against the bearing or drive temperature or
+the spin rate, taken from the DNP monitor's logs.
 Another TopSpin script applies the phase set in the viewer to the TopSpin data
 after a run.
 
@@ -34,6 +38,7 @@ detail what each program does; this page covers installation and use.
 | `topspin/decay.py` | `/opt/topspin3.6.2/exp/stan/nmr/py/user/decay.py` | TopSpin command `decay <name>` (decay) |
 | `topspin/powdep.py` | `/opt/topspin3.6.2/exp/stan/nmr/py/user/powdep.py` | TopSpin command `powdep <name>` (power dependence) |
 | `topspin/chirp2d.py` | `/opt/topspin3.6.2/exp/stan/nmr/py/user/chirp2d.py` | TopSpin command `chirp2d <name>` (chirp grid) |
+| `topspin/onoff.py` | `/opt/topspin3.6.2/exp/stan/nmr/py/user/onoff.py` | TopSpin command `onoff <name>` (on/off loop) |
 | `topspin/fs_rephase.py`, `dnp_rephase.py` | `/opt/topspin3.6.2/exp/stan/nmr/py/user/` | TopSpin command `fs_rephase` (also `dnp_rephase`) |
 | `topspin/dnpq.py` | `/opt/topspin3.6.2/exp/stan/nmr/py/user/dnpq.py` | TopSpin command `dnpq`: the run queue |
 | `settings/fs_template.py` | `/opt/nmrdata/dnp_settings/` | Template for the settings files, one per kind of experiment |
@@ -47,6 +52,8 @@ detail what each program does; this page covers installation and use.
 | `settings/powdep_template.py` | `/opt/nmrdata/dnp_settings/` | Template for the power-dependence settings files |
 | `settings/powdep_p1.py` | `/opt/nmrdata/dnp_settings/` | Power-dependence settings for the P1 diamond (set `FREQ` and D1 before the first run) |
 | `settings/chirp2d_template.py` | `/opt/nmrdata/dnp_settings/` | Template for the chirp-grid settings files |
+| `settings/onoff_template.py` | `/opt/nmrdata/dnp_settings/` | Template for the on/off-loop settings files |
+| `settings/onoff_nox.py` | `/opt/nmrdata/dnp_settings/` | On/off loop on 1H of m-TinyPol, a cycle every 10 min until End loop (set `FREQ` before the first run) |
 | `settings/chirp2d_p1.py` | `/opt/nmrdata/dnp_settings/` | Chirp grid for the P1 diamond at 100 K: 526.008 GHz, 10 to 80 MHz x 1 to 8 µs, D1 3000 s (about 14.3 h) |
 
 The TopSpin scripts only start the code in `/opt/dnptools` (with `execfile`,
@@ -396,6 +403,56 @@ the grid, the chirps in acquisition order (`# chirps`), and the chirp width
 (MHz) and time (µs) of each record in two more columns (width 0 for the CW
 record).
 
+## Running an on/off loop
+
+An on/off loop measures how the enhancement follows a slow change made by hand
+during the run, such as the bearing or the drive temperature, or the spin
+rate. Each cycle is one ON record (`cw FREQ POWER`) and one OFF record
+(`stop`), with the same template, D1 and DS; a cycle starts every `PERIOD_MIN`
+minutes, and the microwaves are off between cycles. The enhancement of a cycle
+is I_on/I_off − 1 with the ON and OFF records of that cycle. It suits samples
+with a strong signal and short records, such as 1H of a nitroxide.
+
+The temperatures and spin rates come from the DNP monitor's logs
+(`MONITOR_DIR`, `/home/nmrsu/dnp_monitor`), so **the monitor must be running
+during the loop**. The Lake Shore 336 reads the bearing and drive gas sensors,
+not the sample.
+
+1. Make a settings file, or use `onoff_nox.py`:
+
+   ```bash
+   cp /opt/nmrdata/dnp_settings/onoff_template.py /opt/nmrdata/dnp_settings/onoff_<name>.py
+   ```
+
+   Besides the dataset, template, and live-plot settings of a profile it has
+   `FREQ` (GHz) and `POWER`, `D1`, `ON_SCANS`, `OFF_SCANS`, and:
+   - `ORDER`: `"on_then_off"` (default), `"off_then_on"`, or `"alternate"`
+     (ON then OFF in odd cycles, OFF then ON in even ones);
+   - `PERIOD_MIN`: minutes from the start of one cycle to the start of the next
+     (default 10); one cycle must fit in it, or the run is refused;
+   - `N_CYCLES`: the number of cycles, or `None` to run until **End loop** in
+     the viewer;
+   - `MAX_CYCLES` (500) and `MAX_HOURS` (72): the loop never runs more cycles,
+     or longer, than these allow, also with `N_CYCLES = None`. The expnos of
+     all the cycles the caps allow are reserved and must be free.
+2. In TopSpin, type `onoff <name>` (`onoff` alone lists the files). The
+   confirmation dialog shows the first cycles, the period, the order, and the
+   longest time the loop can run.
+3. Change the temperature (or the spin rate) when you want; each cycle is
+   plotted at the mean over its own time.
+4. To stop an open loop, press **End loop** in the viewer: the cycle in
+   progress is finished, no further cycle is started, and the run ends as
+   complete (the queue goes on). ABORT RUN still stops it at once.
+
+The run folder is `<name>_onoff_<time>_e<expno>`; `run.txt` has `# type = onoff`,
+the period, order and number of cycles, and `monitor_dir`; the set column is the
+cycle. A loop ended from the viewer has a `# loop_end` line before the end line.
+
+Every run type now also writes the time `zg` was sent as the last field of each
+record's line in `run.txt`, `zg=<YYYY-mm-dd HH:MM:SS>`, so that each record has
+an exact acquisition window (from `zg` to the end time). For older runs the
+viewer takes it from the `expno N: zg` lines of `log.txt`.
+
 ## An OFF record from an earlier run (`OFF_REF`)
 
 In `fs`, `powdep`, and `chirp2d` settings, `OFF_REF` names an OFF record that
@@ -634,6 +691,36 @@ with its fitted curve.
   latest-record outline). `values.tsv` adds `width_MHz`, `time_us`,
   `rate_MHz_per_us`, `ratio_to_cw`, and `cw_expno`; `records.csv` adds the first
   three.
+
+### On/off loops in the viewer
+
+- **Plot:** the enhancement of each cycle (I_on/I_off − 1, ON and OFF of the
+  same cycle) against the quantity chosen under **x axis** in the top bar:
+  the bearing temperature (Lake Shore A), the drive temperature (Lake Shore B),
+  the spin rate of either MAS3 controller, or the time. Each point is the mean
+  over the cycle, from the start (`zg`) of its first record to the end of its
+  last; the horizontal bar runs from the minimum to the maximum over that time,
+  so a cycle taken while the temperature was still moving shows a long bar. The
+  points are coloured from the first cycle (dark) to the latest (yellow) and
+  joined in time order; the latest is circled in red. With "noise floor" error
+  bars the enhancement also gets ±1σ.
+- **Time panel** (below): the enhancement of each cycle against the time, and on
+  the right-hand axis the logged bearing and drive temperatures (or the chosen
+  spin rate), with the cycles shaded grey.
+- **Values** come from the monitor's logs: `lakeshore336_logs` (full and `_fast`
+  files, gzipped ones too) and `mas_logs/<controller>`, in `monitor_dir` of
+  `run.txt` (`--monitor-dir` overrides it). Once a cycle is over and the logs go
+  past it, the viewer writes its values to `temps.tsv` in the run folder: per
+  record and per cycle, the start and end, and for each quantity the mean, min,
+  max, standard deviation and number of readings. A copy of the dataset (on
+  fbml-rsp) then plots the same values without the logs. A cycle without
+  readings (monitor not running) is listed under "Monitor" and not plotted.
+- **End loop** (blue, beside ABORT RUN) appears while the loop runs on this
+  computer; after a confirmation it writes `end_loop.request` into the run
+  folder, and the loop ends before its next cycle.
+- **Exports:** "Export: On/off EPS" writes `onoff.eps` (the main plot).
+  `values.tsv` has one row per cycle: the ON and OFF expnos, start and end,
+  I_on and I_off per scan, the enhancement, and the statistics of each quantity.
 
 ### OFF reference in the viewer
 

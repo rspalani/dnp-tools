@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 dnp_core.py  -  shared acquisition code for the DNP frequency-profile, build-up,
-and decay scripts (TopSpin / Jython)
+decay, power-dependence, chirp-grid and on/off-loop scripts (TopSpin / Jython)
 
 Not run directly. The TopSpin script fs.py (in TopSpin's py/user folder) runs
     execfile("/opt/dnptools/dnp_core.py")
@@ -11,7 +11,7 @@ version of this file; an imported module can stay cached in TopSpin's Jython
 until TopSpin is restarted.
 
 Settings files: one per kind of experiment, in /opt/nmrdata/dnp_settings, named
-<type>_<name>.py (fs_, bu_, decay_, powdep_, chirp2d_); a new one is made by copying
+<type>_<name>.py (fs_, bu_, decay_, powdep_, chirp2d_, onoff_); a new one is made by copying
 <type>_template.py there. The older names settings_<name>.py (fs) and buildup_<name>.py
 (bu) are still found, with a note naming the new name; a file only in the old folder
 /opt/nmrdata/fs_settings is not run (the message says what to copy where).
@@ -40,7 +40,7 @@ point that cannot be set on the AWG is skipped and its expno is left empty.
 
 Records: each run gets a folder inside the dataset,
     <DATA_DIR>/<DATA_NAME>/dnp_runs/<RUN_LABEL>_<type>_<YYYYMMDD-HHMMSS>_e<START_EXPNO>/
-named after the label, the type (fs, bu, decay, powdep, chirp2d) and the time the
+named after the label, the type (fs, bu, decay, powdep, chirp2d, onoff) and the time the
 run started, e.g. p1_bu_20261122-210455_e600. Runs from before November 2026 are in
 <dataset>/fs_runs/<YYYYMMDD-HHMMSS>_<RUN_LABEL>_e<START_EXPNO>/; the viewer reads both. It holds run.txt (one line per finished
 record, read by dnp_viewer.py and fs_rephase.py), log.txt (every step,
@@ -155,6 +155,25 @@ whose sweep rate (width/time, twice that for V and IV) lies in it, and ORDER
 cut short has the chirps of most interest), 'grid' row by row. run.txt has
 '# type = chirp2d', the grid, the chirps in acquisition order ('# chirps'), and two
 more columns, width (MHz) and time (us).
+
+On/off loops (TopSpin script onoff.py): 'onoff nox' runs onoff_nox.py, 'onoff' alone
+lists the onoff_*.py files, and onoff_template.py is the template. Each cycle is one ON
+record ('cw FREQ POWER') and one OFF record ('stop'), in the order ORDER ("on_then_off",
+"off_then_on", or "alternate"); a cycle starts every PERIOD_MIN minutes (a cycle that
+starts late is logged), and 'stop' is sent at the end of a cycle that ends with an ON
+record, so the microwaves are off between cycles. The loop runs N_CYCLES cycles, or with
+N_CYCLES = None until the viewer's 'End loop' writes end_loop.request into the run folder
+(looked for every second while waiting for the next cycle, and before each cycle; the
+cycle in progress is finished). Either way it is capped at MAX_CYCLES cycles and
+MAX_HOURS hours, and the expnos for the cap are reserved. A loop ended from the viewer
+ends complete, with '# loop_end = ...' before the end line. A period shorter than one
+cycle is refused. run.txt has '# type = onoff', the period, order, number of cycles and
+MONITOR_DIR (the DNP monitor's folder, whose logs the viewer reads for the temperatures
+and spin rates); the set column is the cycle.
+
+Every record's line in run.txt ends with 'zg=<YYYY-mm-dd HH:MM:SS>', the time zg was
+sent, so that its acquisition window is known (readers drop fields that start with
+'zg=' before reading the columns by position).
 
 ABORT from the viewer: the viewer's ABORT button (shown only while the run is the one
 in progress on this computer, ACTIVE_PATH) writes abort.request into the run folder and
@@ -757,6 +776,48 @@ CHIRP2D_SETTINGS = [
 CHIRP_SHAPES = {"I": "increasing", "D": "decreasing", "V": "V-shaped", "IV": "inverted V"}
 
 
+# On/off loops (onoff.py): one ON and one OFF record per cycle, a cycle every PERIOD_MIN
+# minutes, for a fixed number of cycles or until 'End loop' in the viewer
+ONOFF_ORDERS = ("on_then_off", "off_then_on", "alternate")
+ONOFF_SETTINGS = [
+    ("RUN_LABEL",        REQUIRED),   # default: <name> of onoff_<name>.py
+    ("SAMPLE",           ""),
+    ("MAS_INFO",         ""),
+    ("DATA_DIR",         ""),
+    ("DATA_NAME",        ""),
+    ("START_EXPNO",      REQUIRED),
+    ("TEMPLATE_EXPNO",   None),
+    ("FREQ",             REQUIRED),   # GHz, for every ON record
+    ("POWER",            0.4),        # second argument of 'cw'
+    ("ORDER",            "on_then_off"),  # one of ONOFF_ORDERS
+    ("PERIOD_MIN",       10),         # minutes from the start of one cycle to the start of the next
+    ("N_CYCLES",         None),       # cycles; None = until 'End loop' in the viewer (at most the caps)
+    ("MAX_CYCLES",       500),        # cap on the number of cycles
+    ("MAX_HOURS",        72),         # cap on the length of the run
+    ("D1",               REQUIRED),
+    ("DS",               0),
+    ("ON_SCANS",         REQUIRED),
+    ("OFF_SCANS",        REQUIRED),
+    ("MONITOR_DIR",      "/home/nmrsu/dnp_monitor"),   # dnp_monitor.py's folder (its logs give the
+                                                       # temperatures and spin rates in the viewer)
+    ("AWG_SETTLE",       2),
+    ("SCAN_OVERHEAD",    5),
+    ("POLL_INTERVAL",    2),
+    ("MAX_EXTRA_WAIT",   300),
+    ("POST_ACQ_PAD",     2),
+    ("EST_OVERHEAD",     5),
+    ("AWG_RETRIES",      3),
+    ("MAX_CONSEC_SKIPS", 3),
+    ("PROCESS_CMDS",     ["efp", "absn"]),
+    ("PEAK_PPM",         None),
+    ("PEAK_WINDOW_PPM",  10.0),
+    ("INTENSITY_MODE",   "extreme"),
+    ("LAUNCH_VIEWER",    True),
+    ("RESPAWN_VIEWER",   True),
+]
+END_LOOP_NAME = "end_loop.request"    # written into the run folder by the viewer's 'End loop'
+
+
 def chirp_rate(width, t, shape):
     """Sweep rate (MHz/us) of a chirp: width/time, twice that for V and IV (the span is
     swept twice per chirp)."""
@@ -904,7 +965,8 @@ def check_power(fail, name, v):
 
 def kind_hint(S, cmd):
     """For an error box: the command the settings S look written for, if not cmd."""
-    for name, keys, what in (("chirp2d", ("WIDTHS_MHZ", "TIMES_US", "CHIRP_SHAPE"), "chirp-grid"),
+    for name, keys, what in (("onoff", ("PERIOD_MIN", "N_CYCLES", "MAX_CYCLES"), "on/off loop"),
+                             ("chirp2d", ("WIDTHS_MHZ", "TIMES_US", "CHIRP_SHAPE"), "chirp-grid"),
                              ("powdep", ("VOLTAGES", "POWER_FRACTIONS"), "power-dependence"),
                              ("decay", ("TIMES_LIST", "POLARIZE_TIME"), "decay"),
                              ("bu", ("D1_LIST", "SERIES", "NS_LIST"), "build-up"),
@@ -1068,6 +1130,11 @@ def run_powdep_settings(args=None):
 def run_chirp2d_settings(args=None):
     """Entry point of chirp2d.py. args: the words after 'chirp2d' on TopSpin's command line."""
     run_from_args(args, "chirp2d", run_chirp2d)
+
+
+def run_onoff_settings(args=None):
+    """Entry point of onoff.py. args: the words after 'onoff' on TopSpin's command line."""
+    run_from_args(args, "onoff", run_onoff)
 
 
 def run_from_args(args, cmd, runner):
@@ -2297,8 +2364,240 @@ def run_chirp2d(S, source=None):
         "end_desc": "%d set(s), OFF mode %s" % (REPEATS, OFF_MODE)}, source)
 
 
+def run_onoff(S, source=None):
+    """Runs the on/off loop described by the settings dict S: one ON and one OFF record per
+    cycle, a cycle every PERIOD_MIN minutes, for N_CYCLES cycles or until 'End loop' in the
+    viewer, within MAX_CYCLES and MAX_HOURS."""
+    # ---- Settings ------------------------------------------------------------
+    c = check_settings(S, ONOFF_SETTINGS, kind_hint(S, "onoff"))
+    if c is None:
+        return
+    RUN_LABEL        = str(c["RUN_LABEL"]).strip()
+    SAMPLE           = c["SAMPLE"]
+    MAS_INFO         = c["MAS_INFO"]
+    ORDER            = str(c["ORDER"]).strip().lower()
+    D1               = c["D1"]
+    DS               = c["DS"]
+    ON_SCANS         = c["ON_SCANS"]
+    OFF_SCANS        = c["OFF_SCANS"]
+    INTENSITY_MODE   = str(c["INTENSITY_MODE"]).strip().lower()
+    MONITOR_DIR      = str(c["MONITOR_DIR"] or "").strip()
+    fail = failer(RUN_LABEL)
+    h = html_text
+
+    if not re.match(r"^[A-Za-z0-9_-]+$", RUN_LABEL):
+        fail("RUN_LABEL may contain only letters, digits, '-' and '_' (got '%s')." % RUN_LABEL)
+        return
+    if ORDER not in ONOFF_ORDERS:
+        fail("ORDER must be one of %s (got '%s')." % (", ".join(["'%s'" % o for o in ONOFF_ORDERS]), ORDER))
+        return
+    if INTENSITY_MODE not in ("extreme", "max", "sum"):
+        fail("INTENSITY_MODE must be 'extreme', 'max' or 'sum' (got '%s')." % INTENSITY_MODE)
+        return
+    try:
+        FREQ = float(c["FREQ"])
+        POWER = float(c["POWER"])
+    except CATCH:
+        fail("FREQ (GHz) and POWER (AWG drive voltage) must be numbers (got %r, %r)." % (c["FREQ"], c["POWER"]))
+        return
+    if not check_power(fail, "POWER", POWER):
+        return
+    try:
+        period_s = float(c["PERIOD_MIN"]) * 60.0
+        max_cycles = int(c["MAX_CYCLES"])
+        max_hours = float(c["MAX_HOURS"])
+    except CATCH:
+        fail("PERIOD_MIN, MAX_CYCLES and MAX_HOURS must be numbers.")
+        return
+    if not period_s > 0 or max_cycles < 1 or not max_hours > 0:
+        fail("PERIOD_MIN and MAX_HOURS must be above 0, and MAX_CYCLES at least 1.")
+        return
+    for name in ("ON_SCANS", "OFF_SCANS"):
+        if not isinstance(c[name], int) or c[name] < 1:
+            fail("%s must be a positive integer." % name)
+            return
+    try:
+        est = [float(c["AWG_SETTLE"]) + float(c["EST_OVERHEAD"]) + float(c["POST_ACQ_PAD"])
+               + (ns + float(DS)) * (float(D1) + float(c["SCAN_OVERHEAD"])) for ns in (ON_SCANS, OFF_SCANS)]
+    except CATCH:
+        fail("D1, DS and the timing settings must be numbers.")
+        return
+    if sum(est) > period_s:
+        fail("one cycle (ON + OFF) takes about %s, longer than PERIOD_MIN = %g min. Make the period "
+             "longer, or the records shorter (ON_SCANS, OFF_SCANS, D1)." % (fmt_dur(sum(est)), period_s / 60.0))
+        return
+    # The cap: MAX_CYCLES, and as many cycles as start within MAX_HOURS
+    by_hours = int(math.floor(max_hours * 3600.0 / period_s + 1e-9))
+    cap = max(1, min(max_cycles, by_hours))
+    cap_why = ("MAX_CYCLES = %d" % max_cycles if max_cycles <= by_hours
+               else "MAX_HOURS = %g at a cycle every %g min" % (max_hours, period_s / 60.0))
+    open_ended = c["N_CYCLES"] in (None, "", 0)
+    if open_ended:
+        n_cycles = cap
+    else:
+        if not isinstance(c["N_CYCLES"], int) or c["N_CYCLES"] < 1:
+            fail("N_CYCLES must be a positive integer, or None for a loop that runs until 'End loop' "
+                 "in the viewer.")
+            return
+        n_cycles = c["N_CYCLES"]
+        if n_cycles > cap:
+            fail("N_CYCLES = %d is more than the cap of %d cycles (%s). Raise the cap in the settings "
+                 "file if this is intended." % (n_cycles, cap, cap_why))
+            return
+
+    def cycle_kinds(k):
+        """('ON', 'OFF') or ('OFF', 'ON'): the order of cycle k (from 1)."""
+        if ORDER == "on_then_off" or (ORDER == "alternate" and k % 2 == 1):
+            return ("ON", "OFF")
+        return ("OFF", "ON")
+
+    order_desc = {"on_then_off": "ON then OFF in every cycle",
+                  "off_then_on": "OFF then ON in every cycle",
+                  "alternate": "ON then OFF in odd cycles, OFF then ON in even cycles"}[ORDER]
+    cmdstr = 'cw %.3f %.2f' % (FREQ, POWER)
+
+    def make_plan(start_expno):
+        plan = []
+        for k in range(1, n_cycles + 1):
+            for i, kind in enumerate(cycle_kinds(k)):
+                expno = start_expno + 2 * (k - 1) + i
+                if kind == "OFF":
+                    plan.append({
+                        "expno": expno, "set": k, "kind": "OFF", "label": "off", "freq": None,
+                        "d1": D1, "ns": OFF_SCANS, "awg": "stop", "first": i == 0,
+                        "title": ("on/off loop | cycle %d | OFF | %s | %s | microwave off | D1 = %s s | %d scans"
+                                  % (k, SAMPLE, MAS_INFO, D1, OFF_SCANS)),
+                        "what": "cycle %d OFF" % k})
+                else:
+                    plan.append({
+                        "expno": expno, "set": k, "kind": "ON", "label": "on", "freq": FREQ,
+                        "d1": D1, "ns": ON_SCANS, "awg": cmdstr, "first": i == 0,
+                        "title": ("on/off loop | cycle %d | ON | %s | %s | %s | D1 = %s s | %d scan(s)"
+                                  % (k, SAMPLE, MAS_INFO, cmdstr, D1, ON_SCANS)),
+                        "what": "cycle %d ON" % k, "skip": "cycle %d ON" % k, "last": "cycle %d" % k})
+        return plan
+
+    def cycle_time(record_time):
+        return record_time(ON_SCANS, D1) + record_time(OFF_SCANS, D1)
+
+    def loop_text():
+        if open_ended:
+            return ("until <b>End loop</b> in the viewer, at most %d cycles (%s, about %s)"
+                    % (n_cycles, h(cap_why), fmt_dur((n_cycles - 1) * period_s)))
+        return "%d cycles" % n_cycles
+
+    def dialog_rows(plan):
+        def cyc(k):
+            recs = [p for p in plan if p["set"] == k]
+            return "cycle %d: %s" % (k, ", ".join(["%s %d" % (p["kind"], p["expno"]) for p in recs]))
+        shown = list(range(1, n_cycles + 1)) if n_cycles <= 4 else [1, 2, None, n_cycles]
+        plan_html = "<br>".join([("..." if k is None else cyc(k)) for k in shown])
+        return [("Plan", plan_html),
+                ("Loop", "a cycle every %g min, %s; %s; microwaves off between cycles"
+                 % (period_s / 60.0, loop_text(), order_desc)),
+                ("mm-wave", "ON records: AWG '%s'" % h(cmdstr)),
+                ("Scans", "ON records NS %d, OFF records NS %d; D1 %s s, DS %d" % (ON_SCANS, OFF_SCANS, h(D1), DS)),
+                ("Monitor", "temperatures and spin rates from the logs in %s (read by the viewer)"
+                 % h(MONITOR_DIR or "-"))]
+
+    def timing(plan, record_time):
+        ct = cycle_time(record_time)
+        total = (n_cycles - 1) * period_s + ct
+        note = ("one cycle ~%s of the %g min period%s"
+                % (fmt_dur(ct), period_s / 60.0, "; the time is the longest the loop can run" if open_ended else ""))
+        return total, note
+
+    def header(run_id, ds_root, peak_str, started):
+        return ("# fs run file (read by dnp_viewer.py and fs_rephase.py)\n"
+                "# type = onoff\n"
+                "# run_id = %s\n"
+                "# label = %s\n"
+                "# sample = %s\n"
+                "# conditions = %s\n"
+                "# dataset_dir = %s\n"
+                "# off_mode = cycle\n"
+                "# peak_ppm = %s\n"
+                "# window_ppm = %s\n"
+                "# mode = %s\n"
+                "# freq_GHz = %.4f\n"
+                "# power = %.2f\n"
+                "# d1 = %s\n"
+                "# order = %s\n"
+                "# period_min = %g\n"
+                "# n_cycles = %d\n"
+                "# open_ended = %s\n"
+                "# monitor_dir = %s\n"
+                "# started = %s\n"
+                "# set = cycle; y = I_on/I_off - 1 with the OFF of the same cycle\n"
+                "# columns: expno, kind, label, freq_GHz, ns, finished, set\n"
+                % (run_id, RUN_LABEL, SAMPLE, MAS_INFO, ds_root, peak_str,
+                   repr(float(c["PEAK_WINDOW_PPM"])), INTENSITY_MODE, FREQ, POWER, D1, ORDER,
+                   period_s / 60.0, n_cycles, "yes" if open_ended else "no", MONITOR_DIR, started))
+
+    loop = {"t0": None}
+
+    def end_requested(ops):
+        """Who asked to end the loop (the content of END_LOOP_NAME), or None."""
+        path = os.path.join(ops["run_dir"], END_LOOP_NAME)
+        if not os.path.exists(path):
+            return None
+        try:
+            fh = open(path)
+            try:
+                return fh.read().strip().replace("\n", " ") or "?"
+            finally:
+                fh.close()
+        except CATCH:
+            return "?"
+
+    def before_record(rec, ops):
+        """At the first record of each cycle: microwaves off after the previous cycle, the wait
+        until the cycle is due, and the viewer's 'End loop'. False ends the loop (complete)."""
+        if not rec["first"]:
+            return True
+        k = rec["set"]
+        if loop["t0"] is None:
+            loop["t0"] = time.time()
+        if k > 1 and ops["last"]["kind"] != "OFF":
+            ops["awg"]("stop")                    # microwaves off between cycles
+        due = loop["t0"] + (k - 1) * period_s
+        late = time.time() - due
+        if late > 5:
+            ops["log"]("cycle %d starts %d s late (the cycle before took longer than the period)"
+                       % (k, int(round(late))))
+        elif late < 0:
+            ops["log"]("cycle %d due at %s; waiting %d s with the microwaves off"
+                       % (k, time.strftime("%H:%M:%S", time.localtime(due)), int(round(-late))))
+        while True:
+            who = end_requested(ops)
+            if who is not None:
+                ops["log"]("End loop requested from the viewer (%s): %d cycle(s) done" % (who, k - 1))
+                ops["run_file_write"]("# loop_end = ended from the viewer after %d cycle(s) (%s)\n" % (k - 1, who))
+                return False
+            left = due - time.time()
+            if left <= 0:
+                return True
+            ops["wait"](min(1.0, left))
+
+    run_records(c, {
+        "noun": "on/off loop", "kind": "onoff", "table": ONOFF_SETTINGS, "make_plan": make_plan,
+        "dialog_rows": dialog_rows, "timing": timing, "header": header,
+        "used": {"ORDER": ORDER, "FREQ": FREQ, "POWER": POWER, "N_CYCLES": None if open_ended else n_cycles,
+                 "MONITOR_DIR": MONITOR_DIR},
+        "settings_comments": lambda plan, record_time: [
+            "# loop: a cycle every %g min, %d cycles planned%s; one cycle ~%d s"
+            % (period_s / 60.0, n_cycles, " (open-ended: until End loop, cap %s)" % cap_why if open_ended else "",
+               int(round(cycle_time(record_time))))],
+        "before_record": before_record,
+        "d1_column": False, "on_noun": "ON records",
+        "start_desc": "on/off loop, a cycle every %g min, %s, %s"
+                      % (period_s / 60.0, ("up to %d cycles" % n_cycles) if open_ended else ("%d cycles" % n_cycles),
+                         ORDER),
+        "end_desc": "on/off loop, a cycle every %g min" % (period_s / 60.0)}, source)
+
+
 RUNNERS.update(fs=run_profile, bu=run_buildup, decay=run_decay, powdep=run_powdep,
-               chirp2d=run_chirp2d)
+               chirp2d=run_chirp2d, onoff=run_onoff)
 
 
 def acqus_values(path):
@@ -2826,6 +3125,8 @@ def run_records(c, job, source):
     def run_file_header():
         text = job["header"](run_id, ds_root, peak_str, now_str())
         text = text.replace("# columns:", "# code_version = %s\n# columns:" % code_version(), 1)
+        text = re.sub(r"(# columns:[^\n]*)", lambda m: m.group(1) + ", zg=<time zg was sent> (last field)",
+                      text, count=1)
         if off_ref_path:
             text = text.replace("# columns:", "# off_ref = %s\n# columns:" % off_ref_path, 1)
         if q_entry:
@@ -2847,6 +3148,8 @@ def run_records(c, job, source):
             line += "\t%s" % rec["d1"]
         if job.get("row_extra"):
             line += job["row_extra"](rec)
+        if acq.get("t_zg"):                    # the acquisition window starts here (last field, tagged)
+            line += "\tzg=%s" % now_str(acq["t_zg"])
         run_file_write(line + "\n")
 
     def clean(x):
@@ -2899,7 +3202,8 @@ def run_records(c, job, source):
         set_title(expno, title)
 
     # ---- Waiting: every second, look for the viewer's abort request ----------------
-    acq = {"expno": None, "beat": 0.0}       # expno being acquired (zg sent, not finished)
+    acq = {"expno": None, "beat": 0.0, "t_zg": None}   # expno being acquired (zg sent, not finished),
+                                                       # and when zg was sent for the latest record
 
     def heartbeat():
         if time.time() - acq["beat"] >= HEARTBEAT_S:
@@ -2998,6 +3302,7 @@ def run_records(c, job, source):
         lower    = (ns + DS) * d1                       # hard lower bound on the duration
         expected = (ns + DS) * (d1 + SCAN_OVERHEAD)
         t_zg = time.time()
+        acq["t_zg"] = t_zg
         log("expno %d: zg  [%s, NS=%d, DS=%d, D1=%s s, expected ~%d s]"
             % (expno, label, ns, DS, d1, expected))
         acq["expno"] = expno
@@ -3158,14 +3463,19 @@ def run_records(c, job, source):
 
     try:
         ops = {"awg": awg, "new_record": new_record, "acquire": acquire, "log": log,
-               "acqus_param": acqus_param, "wait": wait}
+               "acqus_param": acqus_param, "wait": wait, "run_file_write": run_file_write,
+               "run_dir": run_dir, "last": {"kind": None}}
         for rec in plan:
             expno = rec["expno"]
             check_abort()
+            if job.get("before_record") and not job["before_record"](rec, ops):
+                break                             # on/off loop ended from the viewer: complete
+            acq["t_zg"] = None
             if job.get("record_runner"):          # decay: its own AWG and D1 timing
                 t_fin = job["record_runner"](rec, ops)
             else:
                 t_fin = run_record(rec)
+            ops["last"] = {"kind": rec["kind"] if (rec["kind"] == "OFF" or t_fin is not None) else None}
             if rec["kind"] == "OFF":
                 run_file_row(rec, t_fin)
                 respawn_viewer(expno)

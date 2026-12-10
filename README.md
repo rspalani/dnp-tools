@@ -6,7 +6,7 @@ Bitter Magnet Laboratory):
 | Part | What it is |
 |---|---|
 | [DNP monitor](#dnp-monitor) (`dnp_monitor.py`, `dnp_logviewer.py`) | MAS, temperature, and LN2 monitoring and logging; described below |
-| [`acquisition/`](acquisition/) | DNP frequency profiles and build-ups: TopSpin acquisition scripts that step the mm-wave frequency (`fs`) or the build-up time D1 (`bu`), a live viewer with build-up fits, and post-run phasing; see [its README](acquisition/README.md) |
+| [`acquisition/`](acquisition/) | DNP experiments: TopSpin acquisition scripts for frequency profiles (`fs`), build-ups (`bu`), decays (`decay`), power dependences (`powdep`), chirp grids (`chirp2d`), and on/off loops against temperature or spin rate (`onoff`), a live viewer with fits, and post-run phasing; see [its README](acquisition/README.md) |
 
 ## DNP monitor
 
