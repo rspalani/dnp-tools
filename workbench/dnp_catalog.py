@@ -52,11 +52,11 @@ import time
 
 KNOWN_ROTORS = "c-1-1,c-1-3,a-5-1,zirconia"
 RUN_ID_RE = re.compile(r"(\d{8}-\d{6})_([A-Za-z0-9_-]+?)_e(\d+)")
-ROTOR_RE = re.compile(r"\b([a-z])-(\d+)-(\d+)\b", re.I)
+ROTOR_RE = re.compile(r"\b([a-z])-?(\d+)-(\d+)\b", re.I)     # c-1-3, also c1-4 (normalised to c-1-4)
 MAS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*kHz", re.I)
 TEMP_K_RE = re.compile(r"(\d+(?:\.\d+)?)\s*K\b")
-TYPES = ("fs", "buildup", "decay", "powdep", "chirp2d")
-TYPE_SHORT = {"fs": "fs", "buildup": "bu", "decay": "decay", "powdep": "powdep", "chirp2d": "chirp2d"}
+TYPES = ("fs", "buildup", "decay", "powdep", "chirp2d", "onoff")
+TYPE_SHORT = {"fs": "fs", "buildup": "bu", "decay": "decay", "powdep": "powdep", "chirp2d": "chirp2d", "onoff": "onoff"}
 
 COLUMNS = ["status", "review", "type", "run_id", "date", "dataset", "expnos", "records",
            "sample", "rotor", "mas_khz", "temp", "freq_GHz", "result",
@@ -74,7 +74,7 @@ def parse_conditions(text):
     m = ROTOR_RE.search(text)
     if m:
         rotor = "%s-%s-%s" % (m.group(1).lower(), m.group(2), m.group(3))
-    elif re.search(r"zirconia", text, re.I):
+    elif re.search(r"zirconia|ZrO2", text, re.I):
         rotor = "zirconia"
     mas = ""
     m = MAS_RE.search(text)

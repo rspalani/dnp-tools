@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=DNP runs
+Comment=Every DNP run, newest first: open the viewer or correct the details
+Exec=/usr/local/bin/dnp_runs
+Icon=view-list-details
+Terminal=false
+Categories=Science;
