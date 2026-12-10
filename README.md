@@ -35,9 +35,9 @@ is one line appended to `/opt/nmrdata/dnp_run_edits.tsv`:
 time    who    run_id    field    old    new    folder
 ```
 
-and the newest line for a run and field is what the list shows (in blue; hover for who,
-when, and what run.txt says). To undo a correction, edit the field back; the history
-stays in the file.
+and the newest line for a run and field is what the list shows. The Edit window lists the
+run's earlier edits (when, who, old and new value); hovering over a cell also says what
+run.txt has. To undo a correction, edit the field back; the history stays in the file.
 
 **Rotors** are written as the sheet names of the rotor log (Jiaming's Google Sheet):
 C1-3, A5-1, AB13-1. Any spelling is accepted when typed or read from run.txt (c-1-3,
