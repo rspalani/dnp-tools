@@ -107,6 +107,11 @@ def append_edits(path, who, run, changes):
             fh.write(EDIT_HEAD)
         for field, old, val in changes:
             fh.write("\t".join(clean(x) for x in (now, who, run["run_id"], field, old, val, run["folder"])) + "\n")
+    if new:
+        try:
+            os.chmod(path, 0o666)       # every account on the PC may add corrections
+        except OSError:
+            pass
 
 
 def count_kinds(rows):
