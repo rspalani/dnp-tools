@@ -6,7 +6,48 @@ Bitter Magnet Laboratory):
 | Part | What it is |
 |---|---|
 | [DNP monitor](#dnp-monitor) (`dnp_monitor.py`, `dnp_logviewer.py`) | MAS, temperature, and LN2 monitoring and logging; described below |
+| [DNP runs](#dnp-runs) (`dnp_runs.py`) | A window listing every run on the spectrometer PC, newest first, with a button to open the viewer and an Edit window to correct the sample, rotor, MAS rate, temperature and notes |
 | [`acquisition/`](acquisition/) | DNP experiments: TopSpin acquisition scripts for frequency profiles (`fs`), build-ups (`bu`), decays (`decay`), power dependences (`powdep`), chirp grids (`chirp2d`), and on/off loops against temperature or spin rate (`onoff`), a live viewer with fits, and post-run phasing; see [its README](acquisition/README.md) |
+
+## DNP runs
+
+Double-click **DNP runs** on the desktop (or type `dnp_runs`). One row per run found in
+`/opt/nmrdata/<user>/<dataset>/dnp_runs/` (and the older `fs_runs/`), newest first:
+
+| Column | From |
+|---|---|
+| Date / time | when the run started (`started` in run.txt) |
+| Type, Description | the run type; frequencies, number of points, and the viewer's last result (`values.tsv`) |
+| Sample, Rotor, MAS kHz, Temp. | run.txt (`sample`, and the `conditions` text), or the latest edit |
+| Dataset | user / dataset and the expnos |
+| Status | Done, Running, Stopped (hover for the reason), Unfinished |
+| Notes | your notes, from the Edit window |
+
+**Open** starts the viewer (`/opt/dnptools/dnp_viewer.py`) on the run; a double-click on
+the row does the same. **Edit** corrects the sample, rotor, MAS rate, temperature and notes.
+The search box, the User and Type lists, and *Only runs to check* narrow the list; it
+rescans every minute, so a new run appears and a running one changes status by itself.
+
+**Where edits go.** run.txt and the data folders are never changed. Each saved change
+is one line appended to `/opt/nmrdata/dnp_run_edits.tsv`:
+
+```
+time    who    run_id    field    old    new    folder
+```
+
+and the newest line for a run and field is what the list shows (in blue; hover for who,
+when, and what run.txt says). To undo a correction, edit the field back; the history
+stays in the file.
+
+**Orange cells** are worth a look: a rotor that is not one of the known rotors
+(c-1-1, c-1-3, a-5-1, zirconia; `--rotors` to change), or a rotor, MAS rate or
+temperature that the hand-written run log (`~/Desktop/dnp-run-log.txt`) gives
+differently. The log's value is offered in the Edit window (one click fills it in),
+but nothing is changed until someone saves.
+
+`python3 /opt/dnptools/dnp_runs/dnp_runs.py --list` prints the same table in a terminal.
+`update.sh` installs it (`/opt/dnptools/dnp_runs/`, `/usr/local/bin/dnp_runs`, and the
+desktop icon); it needs only Python 3.6 with tkinter.
 
 ## DNP monitor
 
