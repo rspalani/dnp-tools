@@ -321,6 +321,7 @@ plot.png keeps its layout: the profile and the latest spectrum (or FID start).
 """
 import argparse
 import csv
+import io
 import json
 import math
 import os
@@ -529,6 +530,76 @@ def trash_run(runpath, first, last, who):
 # --------------------------------------------------------------------------
 # Run file
 # --------------------------------------------------------------------------
+EDITS_PATH = "/opt/nmrdata/dnp_run_edits.tsv"   # corrections saved by dnp_runs.py (run.txt is never changed)
+RUN_TYPE_NAME = {"fs": "frequency profile", "buildup": "build-up", "decay": "decay",
+                 "powdep": "power dependence", "chirp2d": "chirp grid", "onoff": "on/off loop"}
+
+
+def rotor_name(text):
+    """A rotor label as the rotor log's sheet names: c-1-3, c1-3 -> C1-3; ZrO2 -> zirconia."""
+    t = (text or "").strip()
+    m = re.match(r"^([a-z]{1,3})-?(\d+)[-_](\d+)$", t, re.I)
+    if m:
+        return "%s%s-%s" % (m.group(1).upper(), m.group(2), m.group(3))
+    if re.match(r"^(zirconia|zro2)$", t, re.I):
+        return "zirconia"
+    return t
+
+
+def parse_conditions(text):
+    """(rotor, MAS kHz, temperature) from the free text of run.txt's conditions
+    (same rules as dnp_runs.py / dnp_catalog.py)."""
+    text = text or ""
+    rotor = ""
+    m = re.search(r"\b([a-z]{1,3})-?(\d+)[-_](\d+)\b", text, re.I)
+    if m:
+        rotor = rotor_name(m.group(0))
+    elif re.search(r"zirconia|ZrO2", text, re.I):
+        rotor = "zirconia"
+    m = re.search(r"(\d+(?:\.\d+)?)\s*kHz", text, re.I)
+    mas = ("%g" % float(m.group(1))) if m else ""
+    m = re.search(r"(\d+(?:\.\d+)?)\s*K\b", text)
+    temp = ("%g K" % float(m.group(1))) if m else (
+        "RT" if re.search(r"(?<![A-Za-z])RT(?:\b|(?=expt))|room\s*temp", text, re.I) else "")
+    return rotor, mas, temp
+
+
+def run_edits(run_id, path=EDITS_PATH):
+    """{field: value} of the newest corrections of a run in dnp_run_edits.tsv ({} if none)."""
+    out = {}
+    try:
+        with io.open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                f = line.rstrip("\n").split("\t")
+                if not line.startswith("#") and len(f) >= 6 and f[2] == run_id:
+                    out[f[3]] = f[5]
+    except (IOError, OSError):
+        pass
+    return out
+
+
+def apply_run_edits(meta, runpath):
+    """Puts the corrected sample, rotor, MAS rate and temperature (dnp_runs.py's edits, else
+    what run.txt's conditions say) into meta: sample, rotor, mas_khz, temp, and conditions
+    rewritten as 'C1-3 rotor, 13 kHz MAS, RT'. run.txt's own text stays in conditions_runtxt."""
+    if "conditions_runtxt" in meta:
+        return meta
+    run_id = meta.get("run_id") or run_label(runpath)
+    ed = run_edits(run_id)
+    rotor, mas, temp = parse_conditions(meta.get("conditions", ""))
+    meta["conditions_runtxt"] = meta.get("conditions", "")
+    meta["sample"] = ed.get("sample", meta.get("sample", ""))
+    meta["rotor"] = ed.get("rotor", rotor)
+    meta["mas_khz"] = ed.get("mas_khz", mas)
+    meta["temp"] = ed.get("temp", temp)
+    meta["run_notes"] = ed.get("notes", "")
+    meta["edited"] = ",".join(sorted(k for k in ed if k != "notes"))
+    parts = [("%s rotor" % meta["rotor"]) if meta["rotor"] else "",
+             ("%s kHz MAS" % meta["mas_khz"]) if meta["mas_khz"] else "", meta["temp"]]
+    meta["conditions"] = ", ".join(x for x in parts if x) or meta["conditions_runtxt"]
+    return meta
+
+
 def read_run(path):
     """Returns (meta, rows, ended). ended is None while the run is going."""
     meta, rows, ended = {}, [], None
@@ -4018,6 +4089,7 @@ class Analyzer:
         """force_fid: also read the fids when neither the mode nor the phase panel needs them
         (CSV export)."""
         meta, rows, ended = read_run(self.runpath)
+        apply_run_edits(meta, self.runpath)
         ds_dir = dataset_dir(self.runpath, meta)
         args = self.args
         ph = self.phase
@@ -4594,7 +4666,16 @@ def profile_info(a, runpath):
     meta, res, fidm = a["meta"], a["results"], a["fid_mode"]
     rows = []
     started = meta.get("started", "")
-    run = [x for x in (meta.get("sample", ""), meta.get("conditions", "")) if x]
+    if "conditions_runtxt" in meta:
+        run = [meta.get("sample", "") or "no sample",
+               ("rotor %s" % meta["rotor"]) if meta.get("rotor") else "no rotor",
+               ("%s kHz MAS" % meta["mas_khz"]) if meta.get("mas_khz") else "no MAS rate",
+               meta.get("temp", "") or "no temperature",
+               RUN_TYPE_NAME.get(meta.get("type", "fs"), meta.get("type", ""))]
+        if meta.get("edited"):
+            run[-1] += " (corrected in DNP runs)"
+    else:
+        run = [x for x in (meta.get("sample", ""), meta.get("conditions", "")) if x]
     run.append("run %s" % run_label(runpath))
     run.append("dataset %s" % (os.path.basename(meta.get("dataset_dir", "")) or "?"))
     if started:
@@ -7774,6 +7855,112 @@ def mode_arg(text):
     return m
 
 
+# --------------------------------------------------------------------------
+# Conditions of a run: spin rate and gas temperatures from the monitor's logs
+# --------------------------------------------------------------------------
+SPINNING_HZ = 100.0          # a controller whose median spin rate over the run is above this was in use
+
+
+def run_span(meta, rows, ended):
+    """(start, end) epoch of a run: 'started' to the last record's time (now while it runs)."""
+    t0 = local_epoch(meta.get("started", ""))
+    ends = [local_epoch(r["finished"]) for r in rows if r.get("finished")]
+    ends = [t for t in ends if t]
+    t1 = time.time() if ended is None else (max(ends) if ends else None)
+    if t0 is None and ends:
+        t0 = min(ends)
+    if t1 is None or t0 is None or t1 <= t0:
+        t1 = (t0 or time.time()) + 600
+    return t0, t1
+
+
+def conditions_series(runpath, monitor_dir=None):
+    """(meta, t0, t1, series, controllers): the monitor's readings over a run (10 min either side),
+    and the MAS3 controllers to show: mas_controller from run.txt if it names one, else those
+    spinning during the run (median above SPINNING_HZ), else every controller with readings."""
+    meta, rows, ended = read_run(runpath)
+    apply_run_edits(meta, runpath)
+    t0, t1 = run_span(meta, rows, ended)
+    base = monitor_dir or meta.get("monitor_dir") or MONITOR_DIR
+    series = monitor_series(base, t0 - 600, t1 + 600)
+    spins = [k for k in sorted(series) if k.startswith("spin_")]
+    chosen = []
+    want = meta.get("mas_controller", "").strip()
+    if want and ("spin_%s_Hz" % want) in series:
+        chosen = ["spin_%s_Hz" % want]
+    if not chosen:
+        for k in spins:
+            t, v = series[k]
+            sel = v[(t >= t0) & (t <= t1)]
+            if len(sel) and float(np.median(sel)) > SPINNING_HZ:
+                chosen.append(k)
+    if not chosen:
+        chosen = spins
+    return meta, t0, t1, series, chosen, base
+
+
+def conditions_window(runpath, args):
+    """A window with the spin rate of the MAS3 controller in use and the bearing and drive
+    temperatures over the run (shaded), from the DNP monitor's logs."""
+    import datetime as _dt
+    import matplotlib.dates as mdates
+    meta, t0, t1, series, chosen, base = conditions_series(runpath, args.monitor_dir)
+    fig = Figure(figsize=(11, 6.5), dpi=100)
+    ax1 = fig.add_subplot(211)
+    ax2 = fig.add_subplot(212, sharex=ax1)
+
+    def dts(t):
+        return [_dt.datetime.fromtimestamp(x) for x in t]
+    colors = ["#2a7f2a", "#7b3fa0", "#555555"]
+    for i, k in enumerate(chosen):
+        t, v = series[k]
+        ax1.plot(dts(t), v / 1000.0, lw=0.9, color=colors[i % 3], label=quantity_labels(k)[1])
+    ax1.set_ylabel("spin rate (kHz)")
+    lo, hi = ax1.get_ylim()
+    if hi < 1.0:                       # not spinning: show 0-1 kHz, not the 1 Hz flicker
+        ax1.set_ylim(-0.05, 1.0)
+    for k, c in (("bearing_K", "#0072B2"), ("drive_K", "#D55E00")):
+        if k in series:
+            t, v = series[k]
+            ax2.plot(dts(t), v, lw=0.9, color=c, label=quantity_labels(k)[1])
+    ax2.set_ylabel("temperature (K)")
+    for ax in (ax1, ax2):
+        ax.axvspan(_dt.datetime.fromtimestamp(t0), _dt.datetime.fromtimestamp(t1), color="#ffe9a8", alpha=0.5, lw=0)
+        ax.grid(True, alpha=0.3)
+        if ax.get_legend_handles_labels()[0]:
+            ax.legend(loc="upper right", fontsize=8)
+    ax2.xaxis.set_major_formatter(mdates.DateFormatter("%m-%d %H:%M"))
+    msg = []
+    if not chosen:
+        ax1.text(0.5, 0.5, "no MAS readings in %s for this time" % base, transform=ax1.transAxes,
+                 ha="center", va="center", color="0.4")
+    if "bearing_K" not in series and "drive_K" not in series:
+        ax2.text(0.5, 0.5, "no Lake Shore readings in %s for this time" % base, transform=ax2.transAxes,
+                 ha="center", va="center", color="0.4")
+    if not meta.get("mas_controller"):
+        msg.append("MAS3 controller picked by spin rate")
+    fig.suptitle("%s  |  %s  |  %s\nrun %s (shaded: %s to %s)%s"
+                 % (meta.get("sample", ""), meta.get("conditions", ""),
+                    RUN_TYPE_NAME.get(meta.get("type", "fs"), ""), run_label(runpath),
+                    time.strftime("%Y-%m-%d %H:%M", time.localtime(t0)), time.strftime("%H:%M", time.localtime(t1)),
+                    ("  |  " + "; ".join(msg)) if msg else ""), fontsize=9)
+    fig.subplots_adjust(left=0.08, right=0.98, top=0.88, bottom=0.08, hspace=0.12)
+    if args.snapshot or tk is None or (os.name != "nt" and not os.environ.get("DISPLAY")):
+        if args.snapshot:
+            FigureCanvasAgg(fig).print_png(args.snapshot)
+        else:
+            print("dnp_viewer.py --conditions: no display")
+        return
+    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+    root = tk.Tk()
+    root.title("Conditions - %s" % run_label(runpath))
+    canvas = FigureCanvasTkAgg(fig, master=root)
+    NavigationToolbar2Tk(canvas, root).update()
+    canvas.get_tk_widget().pack(fill="both", expand=True)
+    canvas.draw()
+    root.mainloop()
+
+
 def main():
     ap = argparse.ArgumentParser(description="Plot a DNP frequency profile or build-up from a run file (dnp_runs/<run id>/run.txt).")
     ap.add_argument("runfile")
@@ -7785,6 +7972,10 @@ def main():
     ap.add_argument("--once", action="store_true", help="draw once and exit")
     ap.add_argument("--csv", action="store_true",
                     help="also write records.csv (one row per record) whenever the PNG and TSV are written")
+    ap.add_argument("--conditions", action="store_true",
+                    help="show the run's spin rate and bearing / drive temperatures from the DNP monitor's logs "
+                         "instead of the data (writes nothing)")
+    ap.add_argument("--snapshot", help=argparse.SUPPRESS)   # tests: --conditions saved as a PNG
     ap.add_argument("--monitor-dir", default=None,
                     help="on/off loops: the DNP monitor's folder with its logs (default: monitor_dir in the run "
                          "file, else %s)" % MONITOR_DIR)
@@ -7793,6 +7984,9 @@ def main():
     runpath = os.path.abspath(args.runfile)
     if not os.path.exists(runpath):
         sys.exit("dnp_viewer.py: run file not found: %s" % runpath)
+    if args.conditions:
+        conditions_window(runpath, args)
+        return
     png, tsv, _ = output_paths(runpath)
     reopen = reopen_command(runpath, args)
     print("[%s] dnp_viewer.py: %s\n    reopen with: %s"

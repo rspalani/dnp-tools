@@ -24,7 +24,14 @@ Double-click **DNP runs** on the desktop (or type `dnp_runs`). One row per run f
 | Notes | your notes, from the Edit window |
 
 **Open** starts the viewer (`/opt/dnptools/dnp_viewer.py`) on the run; a double-click on
-the row does the same. **Edit** corrects the sample, rotor, MAS rate, temperature and notes.
+the row does the same. The viewer's Run line (and its plot titles) show the corrected
+sample, rotor, MAS rate and temperature. **Edit** corrects the sample, rotor, MAS rate,
+temperature and notes. The Edit window remembers the last name used; to forget it, clear
+the name and Save without changing anything else. **Conditions** plots the spin rate and
+the bearing and drive temperatures (Lake Shore A and B) over the run, 10 min either side,
+from the DNP monitor's logs (`dnp_viewer.py RUN --conditions`). The MAS3 controller is the
+one spinning during the run (median above 100 Hz), or `mas_controller` in run.txt if a
+run names it; both are shown if both were spinning.
 The search box, the User and Type lists, and *Only runs to check* narrow the list; it
 rescans every minute, so a new run appears and a running one changes status by itself.
 
