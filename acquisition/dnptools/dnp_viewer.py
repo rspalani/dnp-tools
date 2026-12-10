@@ -258,6 +258,25 @@ Chirp grids
     width_MHz, time_us, rate_MHz_per_us, ratio_to_cw, and cw_expno, records.csv the first
     three, and 'Export: Chirp EPS' writes chirp2d.eps.
 
+On/off loops
+    A run file with '# type = onoff' (written by onoff.py) has one ON and one OFF record
+    per cycle (the set column). The plot is I_on/I_off - 1 of each cycle, with the OFF of
+    the same cycle, against the quantity chosen under 'x axis' (onoff_x in phase.txt):
+    the bearing or drive temperature (Lake Shore 336 inputs A and B), the spin rate of a
+    MAS3 controller, or the time. Each x is the mean of the DNP monitor's readings over
+    the cycle, from the zg of its first record (the 'zg=' field of run.txt, else log.txt)
+    to the end of its last, with a horizontal bar from the minimum to the maximum. The
+    readings come from <monitor_dir>/lakeshore336_logs (full and _fast files, .gz too)
+    and <monitor_dir>/mas_logs/<controller>/ (monitor_dir from the run file, or
+    --monitor-dir). Values of cycles that are over (the logs go past them, or they are
+    10 min old) are written to temps.tsv in the run folder, per record and per cycle
+    (mean, min, max, sd, n of each quantity), and read back from there, so a copy of the
+    dataset without the logs shows the same plot. A panel below shows the enhancement
+    and the logged temperatures (or the spin rate) against the time, with the cycles
+    shaded. 'End loop' (beside ABORT RUN, while the loop runs on this computer) writes
+    end_loop.request into the run folder: dnp_core.py ends the loop, complete, before the
+    next cycle. values.tsv has one row per cycle; 'Export: On/off EPS' writes onoff.eps.
+
 OFF reference (profile, power-dependence, and chirp runs)
     A run file with '# off_ref = <dataset>/<expno>' (OFF_REF in the settings) takes I_off
     from that record, processed with the same viewer settings as the run's own records,
@@ -528,6 +547,8 @@ def read_run(path):
                         meta[m.group(1)] = m.group(2).strip()
                 continue
             parts = line.split("\t")
+            zg = [q[3:] for q in parts if q.startswith("zg=")]          # when zg was sent (tagged, last)
+            parts = [q for q in parts if not q.startswith("zg=")]
             if len(parts) < 5:
                 continue
             try:
@@ -545,6 +566,7 @@ def read_run(path):
                     "volt": None,
                     "width": None,
                     "ctime": None,
+                    "zg": zg[0] if zg else None,
                 }
             except ValueError:
                 continue
@@ -1051,7 +1073,8 @@ def default_phase():
             "show_integral": False, "fid_n": 4, "fid_fit": False, "show_fid_phase": False,
             "fit_model": "mono", "log_d1": False, "normalize": False,
             "error_bars": "none", "noise_from": None, "noise_to": None, "fit_sigma": False,
-            "s_eq": None, "flip_deg": None, "sqrt_power": False, "chirp_z": "ratio", "log_width": True}
+            "s_eq": None, "flip_deg": None, "sqrt_power": False, "chirp_z": "ratio", "log_width": True,
+            "onoff_x": ONOFF_DEFAULT_X}
 
 
 def phase_active(ph):
@@ -1064,7 +1087,8 @@ def phase_key(ph):
                            ph.get("fit_model", "mono"), bool(ph.get("log_d1")), bool(ph.get("normalize")),
                            ph.get("error_bars", "none"), ph.get("noise_from"), ph.get("noise_to"),
                            bool(ph.get("fit_sigma")), ph.get("s_eq"), ph.get("flip_deg"),
-                           bool(ph.get("sqrt_power")), ph.get("chirp_z", "ratio"), bool(ph.get("log_width", True)))
+                           bool(ph.get("sqrt_power")), ph.get("chirp_z", "ratio"), bool(ph.get("log_width", True)),
+                           ph.get("onoff_x", ONOFF_DEFAULT_X))
 
 
 def proc_key(ph):
@@ -1220,7 +1244,8 @@ def eps_path(runpath, buildup=False):
     """profile.eps (buildup.eps; decay.eps with buildup='decay') next to run.txt, or <run file
     without .txt>_profile.eps."""
     name = ("decay.eps" if buildup == "decay" else "powdep.eps" if buildup == "powdep"
-            else "chirp2d.eps" if buildup == "chirp2d" else "buildup.eps" if buildup else "profile.eps")
+            else "chirp2d.eps" if buildup == "chirp2d" else "onoff.eps" if buildup == "onoff"
+            else "buildup.eps" if buildup else "profile.eps")
     if is_run_folder_layout(runpath):
         return os.path.join(os.path.dirname(runpath), name)
     return (runpath[:-4] if runpath.endswith(".txt") else runpath) + "_" + name
@@ -1297,6 +1322,8 @@ def read_phase_file(path):
     if vals.get("chirp_z") in CHIRP_Z:
         ph["chirp_z"] = vals["chirp_z"]
     ph["log_width"] = bool(int(num("log_width", 1)))
+    if re.match(r"^[\w.-]+$", vals.get("onoff_x", "")):
+        ph["onoff_x"] = vals["onoff_x"]
     if "window_width" in vals:
         ph["win_set"] = True
         ph["center"] = num("window_center", None)
@@ -1330,6 +1357,7 @@ def write_phase_file(path, ph, runpath):
         "# flip angle in the run file. Power-dependence runs: fit_model saturation or none;\n"
         "# sqrt_power = 1 plots against the square root of the power. Chirp grids: chirp_z ratio\n"
         "# (I_chirp/I_CW) or enh (I_on/I_off - 1); log_width = 1 for a logarithmic width axis.\n"
+        "# On/off loops: onoff_x is the x axis: bearing_K, drive_K, spin_<controller>_Hz or time.\n"
         "# fs_rephase.py (TopSpin)\n"
         "# applies the phase to the TopSpin data; everything else stays in the viewer.\n"
         "ph0 = %s\nph1 = %s\npivot_ppm = %s\nbase_phc0 = %s\nbase_phc1 = %s\n"
@@ -1337,7 +1365,7 @@ def write_phase_file(path, ph, runpath):
         "fid_points = %d\nfid_fit = %d\nshow_fid_phase = %d\n"
         "fit_model = %s\nlog_d1 = %d\nnormalize = %d\n"
         "error_bars = %s\nnoise_from = %s\nnoise_to = %s\nfit_sigma = %d\n"
-        "s_eq = %s\nflip_deg = %s\nsqrt_power = %d\nchirp_z = %s\nlog_width = %d\n%s"
+        "s_eq = %s\nflip_deg = %s\nsqrt_power = %d\nchirp_z = %s\nlog_width = %d\nonoff_x = %s\n%s"
         % (run_label(runpath), time.strftime("%Y-%m-%d %H:%M:%S"),
            v(ph["ph0"]), v(ph["ph1"]), v(ph["pivot"]), v(ph["base0"]), v(ph["base1"]),
            1 if ph["baseline"] else 0, int(ph["order"]), 1 if ph["magnitude"] else 0,
@@ -1347,7 +1375,7 @@ def write_phase_file(path, ph, runpath):
            ph.get("error_bars", "none"), v(ph.get("noise_from")), v(ph.get("noise_to")),
            1 if ph.get("fit_sigma") else 0, v(ph.get("s_eq")), v(ph.get("flip_deg")),
            1 if ph.get("sqrt_power") else 0, ph.get("chirp_z", "ratio"), 1 if ph.get("log_width", True) else 0,
-           window))
+           ph.get("onoff_x", ONOFF_DEFAULT_X), window))
     tmp = path + ".tmp"
     with open(tmp, "w") as fh:
         fh.write(text)
@@ -3093,6 +3121,705 @@ def planned_records(runpath):
 # --------------------------------------------------------------------------
 # Analysis of the whole run
 # --------------------------------------------------------------------------
+# --------------------------------------------------------------------------
+# On/off loops: temperatures and spin rates from the DNP monitor's logs
+# --------------------------------------------------------------------------
+MONITOR_DIR = "/home/nmrsu/dnp_monitor"      # dnp_monitor.py's folder; run.txt's monitor_dir wins
+TEMPS_NAME = "temps.tsv"                     # the values per record and cycle, in the run folder
+END_LOOP_NAME = "end_loop.request"           # written by 'End loop'; dnp_core.py ends the loop on it
+MON_FINAL_AFTER_S = 600                      # a window this old is final even without later readings
+MON_SLACK_S = 60                             # log files are read this far around the run
+LS_FILE_RE = re.compile(r"^lakeshore336_(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)_\d{6}Z(_fast)?\.csv(\.gz)?$")
+STAT_FIELDS = ("mean", "min", "max", "sd", "n")
+ONOFF_TIME_KEY = "time"
+ONOFF_DEFAULT_X = "bearing_K"
+_MON_CACHE = {}                              # path -> (size, mtime, (times, {column: values}))
+
+
+def mas_file_re(name):
+    return re.compile(r"^" + re.escape(name) + r"_(\d{4})-(\d\d)-(\d\d)_(\d\d)(\d\d)(\d\d)\.csv(\.gz)?$")
+
+
+def mon_quantities(base):
+    """[(key, label, short label)] that the monitor logs in base: bearing and drive
+    temperature, and the spin rate of each MAS3 controller (in the order of
+    dnp_monitor.conf, then any other folder in mas_logs)."""
+    out = [("bearing_K", "bearing temperature (Lake Shore A, K)", "bearing T"),
+           ("drive_K", "drive temperature (Lake Shore B, K)", "drive T")]
+    names = []
+    try:
+        import configparser
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.read(os.path.join(base, "dnp_monitor.conf"))
+        names = [s for s in cp.sections() if s.lower() not in ("lakeshore336", "ami1700", "amc527")]
+    except Exception:
+        pass
+    try:
+        names += sorted(n for n in os.listdir(os.path.join(base, "mas_logs"))
+                        if os.path.isdir(os.path.join(base, "mas_logs", n)) and n not in names)
+    except OSError:
+        pass
+    for n in names:
+        out.append(("spin_%s_Hz" % n,) + quantity_labels("spin_%s_Hz" % n))
+    return out
+
+
+def quantity_labels(key):
+    """(label, short label) of a quantity key, also for a controller no longer logged."""
+    if key == "bearing_K":
+        return "bearing temperature (Lake Shore A, K)", "bearing T"
+    if key == "drive_K":
+        return "drive temperature (Lake Shore B, K)", "drive T"
+    if key == ONOFF_TIME_KEY:
+        return "time from the start of the run (min)", "time"
+    m = re.match(r"spin_(.+)_Hz$", key)
+    if m:
+        return "spin rate, %s (Hz)" % m.group(1), "spin, %s" % m.group(1)
+    return key, key
+
+
+def _open_log(path):
+    import gzip
+    if path.endswith(".gz"):
+        return gzip.open(path, "rt", newline="", encoding="utf-8", errors="replace")
+    return open(path, "r", newline="", encoding="utf-8", errors="replace")
+
+
+def _log_files(folder, name_re, local_names, t0, t1):
+    """[(path, size, mtime)] of the log files in folder that may hold rows in [t0, t1]."""
+    import calendar
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return []
+    found = {}
+    for e in entries:
+        m = name_re.match(e.name)
+        if not m:
+            continue
+        try:
+            st = e.stat()
+        except OSError:
+            continue
+        y, mo, d, hh, mi, ss = (int(v) for v in m.groups()[:6])
+        t_name = (time.mktime((y, mo, d, hh, mi, ss, 0, 0, -1)) if local_names
+                  else calendar.timegm((y, mo, d, hh, mi, ss, 0, 0, 0)))
+        stem = e.name[:-3] if e.name.endswith(".gz") else e.name
+        if stem in found and not e.name.endswith(".gz"):
+            continue                          # being compressed: either copy will do
+        found[stem] = (t_name, e.path, st.st_size, st.st_mtime)
+    # A file's rows run from the time in its name to its last write (gzip keeps that time);
+    # an hour of slack for local-time names around a daylight-saving change.
+    return [(p, size, mt) for t_name, p, size, mt in sorted(found.values())
+            if t_name <= t1 + 3660 and mt >= t0 - 60]
+
+
+def _iso_epoch(text):
+    """Epoch of the monitor's UTC time stamps ('2026-10-28T04:27:35.486+00:00'); None if unreadable."""
+    import calendar
+    m = re.match(r"(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d):(\d\d)(?:\.(\d{1,6}))?(Z|[+-]\d\d:?\d\d)?$", text.strip())
+    if not m:
+        return None
+    y, mo, d, hh, mi, ss, frac, zone = m.groups()
+    t = calendar.timegm((int(y), int(mo), int(d), int(hh), int(mi), int(ss), 0, 0, 0))
+    t += int((frac or "0").ljust(6, "0")) / 1e6
+    if zone and zone != "Z":
+        digits = zone[1:].replace(":", "")
+        t -= (int(digits[:2]) * 3600 + int(digits[2:]) * 60) * (1 if zone[0] == "+" else -1)
+    return t
+
+
+def _num(text):
+    try:
+        v = float(text)
+    except (TypeError, ValueError):
+        return float("nan")
+    return v
+
+
+def _log_spec(kind, idx):
+    """(time column index, [(quantity, value column index, status column index)])."""
+    if kind == "mas":
+        tcol, spec = idx.get("unix_time"), [("spin", "spin_rate_hz", None)]
+    elif kind == "ls":
+        tcol, spec = idx.get("timestamp_utc"), [("bearing_K", "temp_A_K", "status_A"),
+                                                 ("drive_K", "temp_B_K", "status_B")]
+    else:
+        tcol, spec = idx.get("timestamp_utc"), [("bearing_K", "bearing_temperature_K", "bearing_status"),
+                                                 ("drive_K", "drive_temperature_K", "drive_status")]
+    return tcol, [(q, idx.get(c), idx.get(s) if s else None) for q, c, s in spec]
+
+
+def _parse_rows(lines, kind, header):
+    """(times, {quantity: values}) as lists, from CSV lines of a monitor log."""
+    idx = dict((n, i) for i, n in enumerate(header))
+    tcol, spec = _log_spec(kind, idx)
+    ts, cols = [], dict((q, []) for q, _, _ in spec)
+    if tcol is None:
+        return ts, cols
+    width = len(header)
+    for row in csv.reader(line.replace("\0", "") if "\0" in line else line for line in lines):
+        if len(row) != width:
+            continue                          # a damaged line
+        t = _num(row[tcol]) if kind == "mas" else _iso_epoch(row[tcol])
+        if t is None or t != t:
+            continue
+        ts.append(t)
+        for q, ci, si in spec:
+            v = _num(row[ci]) if ci is not None else float("nan")
+            if si is not None and row[si].strip() not in ("", "0"):
+                v = float("nan")              # Lake Shore reading status not OK
+            cols[q].append(v)
+    return ts, cols
+
+
+def _read_log(path, size, mtime, kind):
+    """(times, {quantity: values}) of one log file, as numpy arrays. Cached: an unchanged file
+    is not read again, and of a plain file that has grown only the new lines are read."""
+    hit = _MON_CACHE.get(path)
+    if hit and hit["size"] == size and hit["mtime"] == mtime:
+        return hit["out"]
+    try:
+        if hit and not path.endswith(".gz") and size > hit["size"]:
+            with open(path, "rb") as fh:
+                fh.seek(hit["offset"])
+                chunk = fh.read(size - hit["offset"])
+            cut = chunk.rfind(b"\n") + 1     # complete lines only; the rest next time
+            ts, cols = _parse_rows(chunk[:cut].decode("utf-8", "replace").splitlines(), kind, hit["header"])
+            t_old, c_old = hit["out"]
+            out = (np.concatenate([t_old, np.array(ts, dtype=float)]),
+                   dict((q, np.concatenate([c_old[q], np.array(cols[q], dtype=float)])) for q in c_old))
+            hit.update(size=size, mtime=mtime, out=out, offset=hit["offset"] + cut)
+            return out
+        if path.endswith(".gz"):
+            with _open_log(path) as fh:
+                text = fh.read()
+            offset = None
+        else:
+            with open(path, "rb") as fh:
+                raw = fh.read()
+            cut = raw.rfind(b"\n") + 1
+            text, offset = raw[:cut].decode("utf-8", "replace"), cut
+        lines = text.splitlines()
+        header = next(csv.reader(lines[:1]), []) if lines else []
+        ts, cols = _parse_rows(lines[1:], kind, header)
+        if not cols:
+            raise ValueError("unexpected header")
+    except (OSError, ValueError, csv.Error, EOFError) as ex:
+        print("[%s] could not read %s: %s" % (time.strftime("%H:%M:%S"), path, ex))
+        sys.stdout.flush()
+        return np.array([]), {}
+    out = (np.array(ts, dtype=float), dict((q, np.array(v, dtype=float)) for q, v in cols.items()))
+    _MON_CACHE[path] = {"size": size, "mtime": mtime, "out": out, "offset": offset, "header": header}
+    if len(_MON_CACHE) > 60:
+        for k in list(_MON_CACHE)[:20]:
+            _MON_CACHE.pop(k, None)
+    return out
+
+
+def monitor_series(base, t0, t1):
+    """{quantity: (times, values)} logged by the monitor in base between t0 and t1 (epoch s):
+    bearing_K and drive_K from the Lake Shore files (full and _fast, merged), and
+    spin_<controller>_Hz from mas_logs. Missing readings are left out. {} if nothing."""
+    out = {}
+    ls_dir = os.path.join(base, "lakeshore336_logs")
+    parts = {"bearing_K": [], "drive_K": []}
+    for path, size, mt in _log_files(ls_dir, LS_FILE_RE, False, t0, t1):
+        kind = "ls_fast" if "_fast.csv" in os.path.basename(path) else "ls"
+        t, cols = _read_log(path, size, mt, kind)
+        for q in parts:
+            if q in cols and len(t):
+                parts[q].append((t, cols[q]))
+    for q, lst in parts.items():
+        if lst:
+            t = np.concatenate([x[0] for x in lst])
+            v = np.concatenate([x[1] for x in lst])
+            keep = np.isfinite(v) & (t >= t0) & (t <= t1)
+            t, v = t[keep], v[keep]
+            if len(t):
+                t, i = np.unique(t, return_index=True)   # full and fast rows share time stamps
+                out[q] = (t, v[i])
+    mas_dir = os.path.join(base, "mas_logs")
+    try:
+        names = sorted(n for n in os.listdir(mas_dir) if os.path.isdir(os.path.join(mas_dir, n)))
+    except OSError:
+        names = []
+    for n in names:
+        lst = []
+        for path, size, mt in _log_files(os.path.join(mas_dir, n), mas_file_re(n), True, t0, t1):
+            t, cols = _read_log(path, size, mt, "mas")
+            if len(t):
+                lst.append((t, cols["spin"]))
+        if lst:
+            t = np.concatenate([x[0] for x in lst])
+            v = np.concatenate([x[1] for x in lst])
+            keep = np.isfinite(v) & (t >= t0) & (t <= t1)
+            if keep.any():
+                t, i = np.unique(t[keep], return_index=True)
+                out["spin_%s_Hz" % n] = (t, v[keep][i])
+    return out
+
+
+def window_stats(series, a, b):
+    """{quantity: {mean, min, max, sd, n}} of the readings in [a, b]; quantities without any
+    reading there are left out."""
+    out = {}
+    for q, (t, v) in series.items():
+        sel = v[(t >= a) & (t <= b)]
+        if len(sel):
+            out[q] = {"mean": float(np.mean(sel)), "min": float(np.min(sel)), "max": float(np.max(sel)),
+                      "sd": float(np.std(sel, ddof=1)) if len(sel) > 1 else 0.0, "n": int(len(sel))}
+    return out
+
+
+def local_epoch(text):
+    """Epoch of a local 'YYYY-mm-dd HH:MM:SS' (run.txt, log.txt); None if unreadable."""
+    try:
+        return time.mktime(time.strptime(text.strip(), "%Y-%m-%d %H:%M:%S"))
+    except (ValueError, OverflowError, AttributeError):
+        return None
+
+
+def zg_times_from_log(runpath):
+    """{expno: epoch} of the 'expno N: zg' lines of log.txt in the run folder (runs from before
+    the zg time was written to run.txt)."""
+    out = {}
+    try:
+        with open(os.path.join(os.path.dirname(runpath), "log.txt")) as fh:
+            for line in fh:
+                m = re.match(r"\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] expno (\d+): zg\b", line)
+                if m:
+                    out[int(m.group(2))] = local_epoch(m.group(1))
+    except OSError:
+        pass
+    return out
+
+
+def fmt_local(t):
+    return "-" if t is None else time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+
+
+def read_temps(path):
+    """{(what, id): {"start", "end", "start_from", "stats": {quantity: stats}}} from temps.tsv."""
+    out = {}
+    try:
+        with open(path) as fh:
+            header = None
+            for line in fh:
+                line = line.rstrip("\n")
+                if not line or line.startswith("#"):
+                    continue
+                f = line.split("\t")
+                if header is None:
+                    header = f
+                    continue
+                d = dict(zip(header, f))
+                stats = {}
+                for col, val in d.items():
+                    m = re.match(r"(.+)_(mean|min|max|sd|n)$", col)
+                    if m and val not in ("", "-"):
+                        stats.setdefault(m.group(1), {})[m.group(2)] = int(val) if m.group(2) == "n" else float(val)
+                stats = dict((q, s) for q, s in stats.items() if all(k in s for k in STAT_FIELDS))
+                out[(d.get("what"), d.get("id"))] = {"start": local_epoch(d.get("start", "")),
+                                                     "end": local_epoch(d.get("end", "")),
+                                                     "start_from": d.get("start_from", ""), "stats": stats}
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def write_temps(path, entries, run_id, base):
+    """Writes temps.tsv: one row per record and per cycle (final values only)."""
+    qs = []
+    for e in entries.values():
+        for q in e["stats"]:
+            if q not in qs:
+                qs.append(q)
+    order = {"bearing_K": 0, "drive_K": 1}
+    qs.sort(key=lambda q: (order.get(q, 2), q))
+    cols = ["what", "id", "start", "end", "start_from"] + ["%s_%s" % (q, f) for q in qs for f in STAT_FIELDS]
+    lines = ["# bearing and drive temperatures (K, Lake Shore 336 inputs A and B: the gas sensors, not the sample)",
+             "# and spin rates (Hz, per MAS3 controller) over each record and each cycle of the on/off run %s," % run_id,
+             "# from the DNP monitor's logs in %s; written by dnp_viewer.py, which reads it back and adds" % base,
+             "# only what is missing (a copy of the dataset keeps the values without the logs).",
+             "# record: from zg (start) to the end of its acquisition (end); cycle: from the start of its first",
+             "# record to the end of its last. sd: standard deviation of the readings; n: number of readings.",
+             "\t".join(cols)]
+
+    def key(k):
+        return (0 if k[0] == "record" else 1, int(k[1]) if str(k[1]).isdigit() else 0)
+    for k in sorted(entries, key=key):
+        e = entries[k]
+        row = [k[0], str(k[1]), fmt_local(e["start"]), fmt_local(e["end"]), e.get("start_from", "")]
+        for q in qs:
+            s = e["stats"].get(q)
+            row += ["-"] * 5 if s is None else ["%.6g" % s["mean"], "%.6g" % s["min"], "%.6g" % s["max"],
+                                                 "%.4g" % s["sd"], "%d" % s["n"]]
+        lines.append("\t".join(row))
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+    os.replace(tmp, path)
+
+
+class MonitorValues:
+    """The monitor's values over each record and cycle of an on/off run: read back from
+    temps.tsv, the rest from the logs; final values are written to temps.tsv."""
+
+    def __init__(self, runpath, base_override=None):
+        self.runpath = runpath
+        self.override = base_override
+        self.path = os.path.join(os.path.dirname(runpath), TEMPS_NAME) if is_run_folder_layout(runpath) else \
+            (runpath[:-4] if runpath.endswith(".txt") else runpath) + "_temps.tsv"
+        self.saved = read_temps(self.path)    # final entries
+        self.zg_log = None
+        self.trace_span = None
+
+    def base(self, meta):
+        return self.override or meta.get("monitor_dir") or MONITOR_DIR
+
+    def windows(self, results):
+        """Fills r["t0"], r["t1"], r["t_from"] of each record; returns {cycle: (start, end, [records])}."""
+        cyc = OrderedDict()
+        for r in results:
+            t1 = local_epoch(r.get("finished") or "")
+            t0, src = (local_epoch(r["zg"]), "zg") if r.get("zg") else (None, "")
+            if t0 is None:
+                if self.zg_log is None:
+                    self.zg_log = zg_times_from_log(self.runpath)
+                t0, src = self.zg_log.get(r["expno"]), "log.txt"
+            if t0 is None or t1 is None or t1 < t0:
+                t0, t1, src = None, None, ""
+            r["t0"], r["t1"], r["t_from"] = t0, t1, src
+            if t0 is not None:
+                c = cyc.setdefault(r["set"], [t0, t1, []])
+                c[0], c[1] = min(c[0], t0), max(c[1], t1)
+                c[2].append(r)
+        return cyc
+
+    def update(self, meta, results, ended):
+        """Stats for every record (r["mon"]) and cycle; returns (cycles, notes, series) with
+        cycles {set: {"start", "end", "stats", "final"}}, notes [text] and the logged series
+        over the run (for the time plot; {} without logs)."""
+        base = self.base(meta)
+        cyc = self.windows(results)
+        notes = []
+        wins = [(("record", str(r["expno"])), r["t0"], r["t1"], r.get("t_from")) for r in results if r["t0"]]
+        wins += [(("cycle", str(s)), c[0], c[1], "") for s, c in cyc.items()]
+        missing = [w for w in wins if not self._final_ok(w)]
+        series, have_logs = {}, os.path.isdir(base)
+        span = (min(w[1] for w in wins) - MON_SLACK_S, max(w[2] for w in wins) + MON_SLACK_S) if wins else None
+        if have_logs and span is not None:
+            series = monitor_series(base, span[0], span[1] if ended is not None else time.time() + MON_SLACK_S)
+        elif missing:
+            notes.append("no DNP monitor logs at %s: temperatures and spin rates only from %s"
+                         % (base, TEMPS_NAME) if self.saved else
+                         "no DNP monitor logs at %s: no temperatures or spin rates (set the folder with "
+                         "--monitor-dir)" % base)
+        last = dict((q, float(t[-1])) for q, (t, v) in series.items() if len(t))
+        changed = False
+        now = time.time()
+        live = {}
+        for key, a, b, src in wins:
+            if self._final_ok((key, a, b, src)):
+                live[key] = self.saved[key]
+                continue
+            stats = window_stats(series, a, b) if series else {}
+            # final once every logged quantity has a reading after the window, or the window is old
+            final = bool(series) and (now - b > MON_FINAL_AFTER_S or
+                                      (last and all(t_last > b for t_last in last.values())))
+            e = {"start": a, "end": b, "start_from": src, "stats": stats}
+            live[key] = e
+            if final:
+                self.saved[key] = e
+                changed = True
+        if changed and is_run_folder_layout(self.runpath):
+            try:
+                write_temps(self.path, self.saved, run_label(self.runpath), base)
+            except OSError as ex:
+                notes.append("could not write %s (%s)" % (self.path, ex))
+        for r in results:
+            r["mon"] = live.get(("record", str(r["expno"])), {}).get("stats", {}) if r["t0"] else {}
+        cycles = OrderedDict()
+        for s, c in cyc.items():
+            e = live.get(("cycle", str(s)))
+            cycles[s] = {"start": c[0], "end": c[1], "stats": e["stats"] if e else {},
+                         "final": ("cycle", str(s)) in self.saved, "records": c[2]}
+        return cycles, notes, series
+
+    def _final_ok(self, w):
+        """True if temps.tsv has this window, with the same start and end (to the second)."""
+        e = self.saved.get(w[0])
+        return (e is not None and e["start"] is not None and e["end"] is not None
+                and abs(e["start"] - w[1]) < 1.5 and abs(e["end"] - w[2]) < 1.5)
+
+
+def onoff_points(a):
+    """The ON records of an on/off run with an enhancement and an x value, in cycle order."""
+    return sorted([r for r in a["results"] if r["kind"] == "ON" and r.get("y") is not None
+                   and r.get("px") is not None], key=lambda r: r["set"])
+
+
+def onoff_xlabel(a, compact=False):
+    label, short = quantity_labels(a["onoff_x"])
+    if a["onoff_x"] == ONOFF_TIME_KEY:
+        return label
+    return ("%s, mean over the cycle (bars: min to max)" % label) if not compact else "%s, cycle mean" % label
+
+
+def onoff_ylabel(a):
+    fidm = a["fid_mode"]
+    if a["use_enh"]:
+        return "FID(t0) on/off - 1" if fidm else "I_on / I_off - 1"
+    return "FID(t0) / (NS*RG)" if fidm else "ON intensity per scan"
+
+
+def onoff_colors(n):
+    try:
+        cmap = matplotlib.colormaps["viridis"]      # matplotlib 3.5 and newer
+    except AttributeError:
+        import matplotlib.cm as cm                   # 3.3 (the spectrometer PC)
+        cmap = cm.get_cmap("viridis")
+    return [cmap(0.05 + 0.85 * (i / float(max(1, n - 1)))) for i in range(n)]
+
+
+def plot_onoff(ax, a, ms=6, latest=True):
+    """Enhancement (ON over the OFF of its cycle, - 1) against the chosen x, one point per
+    cycle, coloured from the first cycle (dark) to the last (yellow) and joined in time order;
+    horizontal bars from the minimum to the maximum over the cycle; with 'noise floor' also
+    vertical bars. Returns the points."""
+    pts = onoff_points(a)
+    if not pts:
+        return pts
+    xs, ys = [r["px"] for r in pts], [r["y"] for r in pts]
+    ax.plot(xs, ys, "-", color="0.75", lw=0.8, zorder=1)
+    cols = onoff_colors(len(pts))
+    xerr = None
+    if all(r.get("xlo") is not None for r in pts):
+        xerr = [[r["xlo"] for r in pts], [r["xhi"] for r in pts]]
+    yerr = [r["ey"] if r.get("ey") is not None else 0.0 for r in pts] if a["error_bars"] == "noise" else None
+    if xerr is not None or yerr is not None:
+        ax.errorbar(xs, ys, xerr=xerr, yerr=yerr, fmt="none", ecolor="0.45", elinewidth=0.9, capsize=2.5,
+                    zorder=2)
+    ax.scatter(xs, ys, c=cols, s=ms * ms, zorder=3, edgecolors="0.2", linewidths=0.4)
+    if latest:
+        r = pts[-1]
+        ax.plot([r["px"]], [r["y"]], "o", ms=ms + 5, mfc="none", mec="#c0392b", mew=1.8, zorder=4)
+    return pts
+
+
+def plot_onoff_time(ax, a, compact=False):
+    """Bottom panel: the enhancement per cycle against the time (left axis) and the logged
+    temperatures, or the chosen spin rate, against the time (right axis); the cycles shaded."""
+    import matplotlib.dates as mdates
+    from datetime import datetime
+    ax.clear()
+    twin = getattr(ax, "_onoff_twin", None)
+    if twin is None:
+        twin = ax.twinx()
+        ax._onoff_twin = twin
+    twin.clear()
+    cycles, series = a["cycles"], a.get("series") or {}
+
+    def dn(t):
+        return mdates.date2num(datetime.fromtimestamp(t))
+    for s, c in cycles.items():
+        ax.axvspan(dn(c["start"]), dn(c["end"]), color="0.9", lw=0, zorder=0)
+    pts = onoff_points(a) if a["onoff_x"] != ONOFF_TIME_KEY else \
+        [r for r in a["results"] if r["kind"] == "ON" and r.get("y") is not None and r["set"] in cycles]
+    if pts:
+        cols = onoff_colors(len(pts))
+        tx = [dn(0.5 * (cycles[r["set"]]["start"] + cycles[r["set"]]["end"])) for r in pts]
+        ax.plot(tx, [r["y"] for r in pts], "-", color="0.75", lw=0.8, zorder=1)
+        ax.scatter(tx, [r["y"] for r in pts], c=cols, s=25, zorder=3, edgecolors="0.2", linewidths=0.4)
+    ax.set_ylabel("on/off - 1" if a["use_enh"] else "ON int.", fontsize=8)
+    xk = a["onoff_x"]
+    keys = [xk] if xk.startswith("spin_") else ["bearing_K", "drive_K"]
+    colors = {"bearing_K": "#0072B2", "drive_K": "#D55E00"}
+    drawn = False
+    for q in keys:
+        col = colors.get(q, "#5b2a86")
+        if q in series:
+            t, v = series[q]
+            if len(t) > 4000:
+                k = int(math.ceil(len(t) / 4000.0))
+                t, v = t[::k], v[::k]
+            twin.plot([dn(x) for x in t], v, "-", color=col, lw=0.9, alpha=0.85, label=quantity_labels(q)[1])
+            drawn = True
+        else:                                    # no logs (a copy): the cycle values from temps.tsv
+            cs = [(c, c["stats"][q]) for c in cycles.values() if q in c["stats"]]
+            if cs:
+                twin.errorbar([dn(0.5 * (c["start"] + c["end"])) for c, st in cs], [st["mean"] for c, st in cs],
+                              yerr=[[st["mean"] - st["min"] for c, st in cs], [st["max"] - st["mean"] for c, st in cs]],
+                              fmt="s", ms=3, color=col, capsize=2, lw=0.8, label=quantity_labels(q)[1])
+                drawn = True
+    if drawn:
+        twin.yaxis.set_label_position("right")
+        twin.set_ylabel("K" if not xk.startswith("spin_") else "Hz", fontsize=8)
+        twin.legend(fontsize=7, loc="best", framealpha=0.7)
+        twin.yaxis.set_major_locator(MaxNLocator(3))
+    else:
+        twin.set_yticks([])
+    loc = mdates.AutoDateLocator(minticks=3, maxticks=7)
+    ax.xaxis.set_major_locator(loc)
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
+    ax.yaxis.set_major_locator(MaxNLocator(3))
+    ax.tick_params(labelsize=8)
+    twin.tick_params(labelsize=8)
+    ax.grid(True, color="0.92")
+    ax.set_xlabel("local time (grey: the cycles)", fontsize=8)
+    return twin
+
+
+def onoff_info_rows(a):
+    """Rows (key, text, warn) of an on/off run for the window and the lines above the plot."""
+    meta, cycles = a["meta"], a["cycles"]
+    rows = []
+    try:
+        period = float(meta.get("period_min", "nan"))
+    except ValueError:
+        period = float("nan")
+    order = {"on_then_off": "ON then OFF", "off_then_on": "OFF then ON",
+             "alternate": "ON-OFF and OFF-ON alternately"}.get(meta.get("order", ""), meta.get("order", "?"))
+    n_done = len([s for s in cycles if any(r["kind"] == "ON" for r in cycles[s]["records"])
+                  and any(r["kind"] == "OFF" for r in cycles[s]["records"])])
+    loop = "a cycle every %g min, %s, %d cycle(s) done of %s" % (
+        period, order, n_done, ("at most %s (until End loop)" % meta.get("n_cycles", "?"))
+        if meta.get("open_ended") == "yes" else meta.get("n_cycles", "?"))
+    if meta.get("loop_end"):
+        loop += "; " + meta["loop_end"]
+    rows.append(("Loop", loop, False))
+    label, short = quantity_labels(a["onoff_x"])
+    if a["onoff_x"] == ONOFF_TIME_KEY:
+        rows.append(("x", "time of the middle of each cycle, from the start of the first", False))
+    else:
+        rows.append(("x", "%s: mean over each cycle (start of its first record to end of its last), "
+                     "bars min to max; from %s%s" % (label, a["monitor_dir"],
+                                                    " and %s" % TEMPS_NAME if a.get("temps_saved") else ""), False))
+    for n in a.get("mon_notes", []):
+        rows.append(("Monitor", n, True))
+    pts = onoff_points(a)
+    if pts:
+        r = pts[-1]
+        c = cycles.get(r["set"], {})
+        bits = ["cycle %d: %s %.4g" % (r["set"], "on/off - 1 =" if a["use_enh"] else "ON", r["y"])]
+        for q in ("bearing_K", "drive_K"):
+            st = c.get("stats", {}).get(q)
+            if st:
+                bits.append("%s %.2f K (%.2f to %.2f)" % (quantity_labels(q)[1], st["mean"], st["min"], st["max"]))
+        for q, st in sorted(c.get("stats", {}).items()):
+            if q.startswith("spin_"):
+                bits.append("%s %.0f Hz" % (quantity_labels(q)[1], st["mean"]))
+        rows.append(("Latest", " · ".join(bits), False))
+    return rows
+
+
+def draw_onoff(p, a, runpath):
+    """The enhancement against the chosen x (ax1) and the time panel below it (ax4); for
+    plot.png also the latest spectrum (ax2) and the lines above the plot."""
+    p.layout_onoff()
+    ax1, ax2, ax4 = p.ax1, p.ax2, p.ax4
+    fig = p.fig
+    ax1.clear()
+    p.ax1b.clear()
+    p.ax1b.set_visible(False)
+    if ax2 is not None:
+        ax2.clear()
+    pts = plot_onoff(ax1, a)
+    if not pts:
+        ax1.text(0.5, 0.5, "waiting for the first cycle with ON, OFF and monitor readings"
+                 if a["onoff_x"] != ONOFF_TIME_KEY else "waiting for the first cycle",
+                 transform=ax1.transAxes, ha="center", va="center", color="0.4")
+    if a["use_enh"]:
+        ax1.axhline(0.0, color="0.6", lw=0.8)
+    ax1.set_ylabel(onoff_ylabel(a))
+    ax1.set_xlabel(onoff_xlabel(a, p.compact), fontsize=9)
+    ax1.ticklabel_format(axis="x", useOffset=False)
+    ax1.grid(True, color="0.9")
+    plot_onoff_time(ax4, a, p.compact)
+    if p.compact:
+        p.fit_layout()
+        return
+    lines = ["%s: %s" % (k, t) for k, t, w in onoff_info_rows(a) if k != "Latest"]
+    lines.append("y: I_on/I_off - 1 per %s, ON and OFF of the same cycle; colour: cycle 1 (dark) to the "
+                 "latest (yellow)" % ("NS*RG" if a["fid_mode"] else "scan"))
+    if a["error_bars"] != "none":
+        lines.append(error_text(a, ascii_only=True))
+    lines.extend(phase_status(a))
+    bad = [r for r in a["results"] if r["value"] is None]
+    for r in bad[-3:]:
+        lines.append("expno %d: %s" % (r["expno"], r["note"]))
+    ax1.set_title("\n".join(lines), loc="left", fontsize=8, color="0.25", family="monospace")
+    draw_latest(ax2, a)
+    meta = a["meta"]
+    status = "running" if a["ended"] is None else a["ended"]
+    what = mode_label(a["mode"], a) if a["fid_mode"] else "%s, %s" % (window_text(a), a["mode"])
+    fig.suptitle("%s  |  %s  |  %s\n%s  |  on/off loop, %s  |  %d cycles  |  %s"
+                 % (meta.get("sample", ""), meta.get("conditions", ""),
+                    os.path.basename(meta.get("dataset_dir", "")) or os.path.dirname(runpath),
+                    run_label(runpath), what, len(a["cycles"]), status), fontsize=9)
+    relayout(fig, 0.05 if p.with_text else 0.0, 0.92)
+
+
+def write_onoff_tsv(path, a):
+    """values.tsv of an on/off run: one row per cycle."""
+    qs = []
+    for c in a["cycles"].values():
+        for q in c["stats"]:
+            if q not in qs:
+                qs.append(q)
+    order = {"bearing_K": 0, "drive_K": 1}
+    qs.sort(key=lambda q: (order.get(q, 2), q))
+    noise = a["error_bars"] == "noise"
+    on = dict((r["set"], r) for r in a["results"] if r["kind"] == "ON")
+    off = dict((r["set"], r) for r in a["results"] if r["kind"] == "OFF")
+    with open(path, "w") as fh:
+        fh.write("# on/off loop %s; %s, mode %s; y = %s (ON and OFF of the same cycle)\n"
+                 % (a["meta"].get("run_id", ""), window_text(a), a["mode"],
+                    "I_on/I_off - 1" if a["use_enh"] else "ON intensity per scan"))
+        fh.write("# per quantity: mean, min, max, standard deviation and number of the monitor's readings over\n"
+                 "# the cycle (start of its first record to end of its last); temperatures in K (Lake Shore\n"
+                 "# A = bearing, B = drive: gas sensors), spin rates in Hz\n")
+        cols = ["cycle", "on_expno", "off_expno", "start", "end", "I_on_per_scan", "I_off_per_scan", "y"]
+        if noise:
+            cols.append("sigma_y")
+        cols += ["%s_%s" % (q, f) for q in qs for f in STAT_FIELDS]
+        fh.write("\t".join(cols) + "\n")
+        for s, c in a["cycles"].items():
+            r_on, r_off = on.get(s), off.get(s)
+
+            def g(r, k, fmt="%.6g"):
+                return "-" if r is None or r.get(k) is None else fmt % r[k]
+            row = [str(s), g(r_on, "expno", "%d"), g(r_off, "expno", "%d"), fmt_local(c["start"]), fmt_local(c["end"]),
+                   g(r_on, "value"), g(r_off, "value"), g(r_on, "y")]
+            if noise:
+                row.append(g(r_on, "ey"))
+            for q in qs:
+                st = c["stats"].get(q)
+                row += ["-"] * 5 if st is None else ["%.6g" % st["mean"], "%.6g" % st["min"], "%.6g" % st["max"],
+                                                     "%.4g" % st["sd"], "%d" % st["n"]]
+            fh.write("\t".join(row) + "\n")
+
+
+def write_onoff_eps(path, a, aspect=None):
+    """The enhancement against the chosen x as EPS for Adobe Illustrator (no time panel)."""
+    from matplotlib.backends.backend_ps import FigureCanvasPS
+    if not onoff_points(a):
+        raise ValueError("no cycle with an enhancement and an x value yet")
+    h = min(5.0, max(2.0, EPS_WIDTH * (aspect or 0.6)))
+    fig = Figure(figsize=(EPS_WIDTH, h))
+    FigureCanvasPS(fig)
+    ax = fig.add_subplot(111)
+    plot_onoff(ax, a, ms=5, latest=False)
+    if a["use_enh"]:
+        ax.axhline(0.0, color="0.6", lw=0.8)
+    ax.set_ylabel(onoff_ylabel(a))
+    ax.set_xlabel(onoff_xlabel(a))
+    ax.ticklabel_format(axis="x", useOffset=False)
+    fig.tight_layout()
+    save_eps_for_illustrator(fig, path)
+
+
 class Analyzer:
     """Reads the run, the spectra and the phase file; keeps the caches."""
     RAW_CACHE = 6
@@ -3110,6 +3837,7 @@ class Analyzer:
         self.csv_cache, self.csv_tag = {}, None
         self.sigmas = {}             # noise-floor sigmas per record and settings
         self.fid_sigmas = {}         # expdir -> (fid_file_key, noise of one fid point)
+        self.monitor = MonitorValues(runpath, getattr(args, "monitor_dir", None))   # on/off loops
         # --ppm/--width/--mode take precedence over a window in the settings file
         # until a window is applied from the spectrum pane
         self.cli_window = (args.ppm is not None or args.width is not None
@@ -3309,7 +4037,10 @@ class Analyzer:
         buildup = meta.get("type") == "buildup"
         decay = meta.get("type") == "decay"
         powdep = meta.get("type") == "powdep"
+        onoff = meta.get("type") == "onoff"
         errm = ph.get("error_bars", "none")
+        if onoff and errm == "repeats":           # no repeats in an on/off loop
+            errm = "none"
         region = None
         if ph.get("noise_from") is not None and ph.get("noise_to") is not None \
                 and ph["noise_from"] != ph["noise_to"]:
@@ -3388,10 +4119,10 @@ class Analyzer:
         off_mode = meta.get("off_mode", "none")
         starts = {}
         for r in results:
-            if r["kind"] == "OFF" and r["label"] == "start" and r["set"] not in starts:
-                starts[r["set"]] = r
+            if r["kind"] == "OFF" and (r["label"] == "start" or onoff) and r["set"] not in starts:
+                starts[r["set"]] = r             # on/off loops: the OFF of the same cycle
         valid = dict((s, o) for s, o in starts.items() if o["value"] not in (None, 0.0))
-        use_enh = off_mode in ("start", "both") and len(valid) > 0
+        use_enh = (off_mode in ("start", "both") or onoff) and len(valid) > 0
         valid_i = dict((s, o) for s, o in starts.items() if o["integral"] not in (None, 0.0))
         ref_used = ref is not None and ref["value"] not in (None, 0.0)
         if ref_used:                             # the reference for every set; start/end OFFs are checks
@@ -3417,7 +4148,7 @@ class Analyzer:
                 r["y"] = r["value"] / valid[r["set"]]["value"] - 1.0
             else:
                 r["note"] = (r["note"] + "; " if r["note"] else "") + \
-                    "no usable start OFF in set %d" % r["set"]
+                    (("no OFF of cycle %d (yet)" % r["set"]) if onoff else "no usable start OFF in set %d" % r["set"])
         if chirp2d:                              # chirp records relative to the CW record of their set
             cw = OrderedDict()
             for r in results:
@@ -3449,7 +4180,7 @@ class Analyzer:
         sqrt_p = powdep and cal is not None and bool(ph.get("sqrt_power"))
         for r in results:
             r["pmw"] = r["pfrac"] = None
-            if chirp2d:                          # the map, no profile
+            if chirp2d or onoff:                 # the map, no profile; on/off: set below
                 r["px"] = None
                 continue
             if not powdep:
@@ -3496,6 +4227,43 @@ class Analyzer:
             fits = powdep_fits(powdep_view(results, errm), powdep_model(ph.get("fit_model")),
                                bool(ph.get("fit_sigma")) and errm != "none", not use_enh)
 
+        onoff_a = {}
+        if onoff:                                # x: the monitor's mean over each cycle
+            cycles, mon_notes, series = self.monitor.update(meta, results, ended)
+            xkey = ph.get("onoff_x") or ONOFF_DEFAULT_X
+            base = self.monitor.base(meta)
+            choices = mon_quantities(base) if os.path.isdir(base) else []
+            have = set(q for c in cycles.values() for q in c["stats"])
+            for q in sorted(have):
+                if q not in [k for k, _, _ in choices]:
+                    choices.append((q,) + quantity_labels(q))
+            choices.append((ONOFF_TIME_KEY,) + quantity_labels(ONOFF_TIME_KEY))
+            t_first = min([c["start"] for c in cycles.values()] or [0.0])
+            missing = []
+            for r in results:
+                r["xlo"] = r["xhi"] = None
+                c = cycles.get(r["set"])
+                if r["kind"] != "ON" or c is None:
+                    continue
+                if xkey == ONOFF_TIME_KEY:
+                    r["px"] = (0.5 * (c["start"] + c["end"]) - t_first) / 60.0
+                    r["xlo"] = r["xhi"] = (c["end"] - c["start"]) / 120.0
+                    continue
+                st = c["stats"].get(xkey)
+                if st is None:
+                    missing.append(r["set"])
+                    continue
+                r["px"], r["xlo"], r["xhi"] = st["mean"], st["mean"] - st["min"], st["max"] - st["mean"]
+            if missing and xkey != ONOFF_TIME_KEY:
+                mon_notes = list(mon_notes) + ["no %s readings in cycle(s) %s (not plotted; is the monitor "
+                                               "logging?)" % (quantity_labels(xkey)[1], ", ".join(
+                                                   str(x) for x in missing[-6:]))]
+            onoff_a = {"cycles": cycles, "mon_notes": mon_notes, "series": series, "onoff_x": xkey,
+                       "x_choices": choices, "monitor_dir": base, "temps_saved": bool(self.monitor.saved),
+                       "onoff_sig": tuple((s_, c_["final"], tuple(sorted((q, round(v["mean"], 4))
+                                                                           for q, v in c_["stats"].items())))
+                                          for s_, c_ in cycles.items())}
+
         latest = None
         readable = [r for r in results if r["readable"]]
         if readable:
@@ -3510,13 +4278,14 @@ class Analyzer:
                 "width": width, "mode": mode, "off_mode": off_mode, "use_enh": use_enh,
                 "starts": valid, "latest": latest, "phase": dict(ph), "ds_dir": ds_dir,
                 "multi_set": len(set(r["set"] for r in results)) > 1,
-                "show_integral": bool(ph.get("show_integral")) and mode != "sum" and not buildup and not chirp2d,
+                "show_integral": bool(ph.get("show_integral")) and mode != "sum" and not buildup and not chirp2d
+                and not onoff,
                 "off_ref": ref, "off_ref_used": ref_used, "chirp2d": chirp2d,
                 "chirp_z": ph.get("chirp_z", "ratio") if ph.get("chirp_z") in CHIRP_Z else "ratio",
                 "log_width": bool(ph.get("log_width", True)),
                 "n_phase_skipped": len([q for q in results if q["phase_skipped"]]),
                 "fid_mode": fid_mode, "fid_n": int(ph["fid_n"]), "fid_fit": bool(ph["fid_fit"]),
-                "show_fid_phase": bool(ph.get("show_fid_phase")) and not chirp2d, "need_fid": need_fid,
+                "show_fid_phase": bool(ph.get("show_fid_phase")) and not chirp2d and not onoff, "need_fid": need_fid,
                 "fid_ref": fid_ref, "latest_fid": latest_fid, "plan": run_plan(self.runpath),
                 "buildup": buildup, "fits": fits, "set_cw": parse_set_cw(meta) if buildup else {},
                 "fit_model": decay_model(ph.get("fit_model", "mono")) if decay else
@@ -3526,7 +4295,8 @@ class Analyzer:
                 "error_bars": errm, "noise_region": region,
                 "fit_sigma": bool(ph.get("fit_sigma")) and errm != "none",
                 "log_d1": bool(ph.get("log_d1")), "normalize": bool(ph.get("normalize")),
-                "planned": planned_records(self.runpath) if (buildup or decay) else None}
+                "planned": planned_records(self.runpath) if (buildup or decay) else None,
+                "onoff": onoff, **onoff_a}
 
     # -- CSV ----------------------------------------------------------------------
     def window_integrals(self, ds_dir, r, ph, center, width):
@@ -3755,7 +4525,31 @@ def run_state(a, now=None):
             pass
     plan = a.get("plan")
     last = max([r["expno"] for r in rows]) if rows else None
-    if plan is not None:
+    meta = a.get("meta", {})
+    if a.get("onoff"):                         # on/off loop: cycles, not records
+        plan = None
+        try:
+            period = float(meta.get("period_min", "10")) * 60.0
+            n_max = int(meta.get("n_cycles", "0"))
+        except ValueError:
+            period, n_max = 600.0, 0
+        k = max([r["set"] for r in rows] or [0])
+        parts = ["cycle %d of %s" % (k, ("at most %d, until End loop" % n_max) if meta.get("open_ended") == "yes"
+                                     else str(n_max))]
+        if a["ended"] is None and times and meta.get("open_ended") != "yes" and a.get("cycles"):
+            t_first = min(c["start"] for c in a["cycles"].values())
+            parts.append("ends ≈ %s" % clock(t_first + n_max * period, now))
+        if a["ended"] is None and times and now - times[-1] > 2 * period + 600:
+            return {"kind": "stale", "title": "No new record for %d min" % ((now - times[-1]) // 60),
+                    "detail": " · ".join(parts + ["last record %s" % clock(times[-1], now),
+                                                  "the run file has no end line: check TopSpin"])}
+        if a["ended"] is None:
+            if times:
+                parts.append("last record %s" % clock(times[-1], now))
+            return {"kind": "running", "title": "Loop running", "detail": " · ".join(parts)}
+    if a.get("onoff"):
+        pass
+    elif plan is not None:
         done = 0 if last is None else last - plan[0] + 1
         total = plan[1] - plan[0] + 1
         parts = ["record %d of %d" % (done, total)]
@@ -4020,6 +4814,8 @@ def write_buildup_tsv(path, a):
 
 
 def write_tsv(path, a):
+    if a.get("onoff"):
+        return write_onoff_tsv(path, a)
     if a.get("buildup"):
         return write_buildup_tsv(path, a)
     if a.get("decay"):
@@ -4174,6 +4970,31 @@ class Panels:
         self.ax1b = self.ax1.twinx()
         self.ax1b.set_visible(False)
         self.show_phase = show_phase
+        return True
+
+    def layout_onoff(self):
+        """Axes of an on/off loop: the enhancement against x (ax1) over the time panel (ax4);
+        with_right: the latest spectrum (ax2) on the right."""
+        if self.show_phase == "onoff":
+            return False
+        for ax in (self.ax1, self.ax1b, self.ax2, self.ax3, getattr(self, "ax4", None)):
+            if ax is not None:
+                try:
+                    self.fig.delaxes(ax)
+                except (KeyError, ValueError):
+                    pass
+        if self.with_right:
+            gs = self.fig.add_gridspec(2, 2, width_ratios=[2, 1], height_ratios=[2.4, 1])
+            self.ax2 = self.fig.add_subplot(gs[:, 1])
+        else:
+            gs = self.fig.add_gridspec(2, 1, height_ratios=[2.4, 1])
+            self.ax2 = None
+        self.ax1 = self.fig.add_subplot(gs[0, 0])
+        self.ax4 = self.fig.add_subplot(gs[1, 0])
+        self.ax3 = None
+        self.ax1b = self.ax1.twinx()
+        self.ax1b.set_visible(False)
+        self.show_phase = "onoff"
         return True
 
     def fit_layout(self):
@@ -4438,6 +5259,8 @@ def draw(p, a, runpath):
         return draw_decay(p, a, runpath)
     if a.get("chirp2d"):
         return draw_chirp2d(p, a, runpath)
+    if a.get("onoff"):
+        return draw_onoff(p, a, runpath)
     p.layout(a["show_fid_phase"])
     ax1, ax2, ax1b, ax3 = p.ax1, p.ax2, p.ax1b, p.ax3
     fig = p.fig
@@ -4873,6 +5696,8 @@ def write_profile_eps(path, a, aspect=None):
         return write_decay_eps(path, a, aspect)
     if a.get("chirp2d"):
         return write_chirp_eps(path, a, aspect)
+    if a.get("onoff"):
+        return write_onoff_eps(path, a, aspect)
     from matplotlib.backends.backend_ps import FigureCanvasPS
     on = [r for r in a["results"] if r["kind"] == "ON" and r["y"] is not None and r.get("px") is not None]
     if not on:
@@ -5044,12 +5869,14 @@ def reopen_command(runpath, args):
         words += ["--mode", args.mode]
     if getattr(args, "csv", False):
         words.append("--csv")
+    if getattr(args, "monitor_dir", None):
+        words += ["--monitor-dir", args.monitor_dir]
     return " ".join(shlex.quote(w) for w in words)
 
 
 def signature(runpath, a):
     """Changes whenever the run file, the phase settings or any spectrum changes."""
-    sig = [os.path.getmtime(runpath), phase_key(a["phase"])]
+    sig = [os.path.getmtime(runpath), phase_key(a["phase"]), a.get("onoff_sig")]
     for r in a["results"]:
         sig.append((r["expno"], r["value"], r["integral"], r["note"], r["files"],
                     None if r["fid"] is None else (r["fid"]["phase_rel"], r["fid"]["mean"])))
@@ -5234,7 +6061,9 @@ class MainWindow:
             rtype = None
         self.buildup, self.decay, self.powdep = rtype == "buildup", rtype == "decay", rtype == "powdep"
         self.chirp2d = rtype == "chirp2d"
+        self.onoff = rtype == "onoff"
         self.curve = self.buildup or self.decay       # fitted curves instead of a profile
+        self.err_modes = [k for k in ERROR_MODES if not (self.onoff and k == "repeats")]
         self.models = (list(DECAY_MODELS) if self.decay else list(POWDEP_MODELS) if self.powdep
                        else list(FIT_MODELS))
         self.root = tk.Tk()
@@ -5268,12 +6097,20 @@ class MainWindow:
             self.logw_var = tk.IntVar(value=1)
             ttk.Checkbutton(bar, text="log width", variable=self.logw_var,
                             command=self.on_chirp_display).pack(side=tk.LEFT, padx=(8, 0))
+        elif self.onoff:                         # on/off loops: what goes on the x axis
+            ttk.Label(bar, text="x axis:").pack(side=tk.LEFT)
+            self.x_keys = [ONOFF_DEFAULT_X]
+            self.x_combo = ttk.Combobox(bar, state="readonly", width=22,
+                                        values=[quantity_labels(ONOFF_DEFAULT_X)[1]])
+            self.x_combo.pack(side=tk.LEFT, padx=(6, 0))
+            self.x_combo.current(0)
+            self.x_combo.bind("<<ComboboxSelected>>", self.on_onoff_x)
         else:
             ttk.Label(bar, text="Also plot:").pack(side=tk.LEFT)
-        if not self.curve and not self.chirp2d:  # build-ups, decays: the integral is not plotted
+        if not self.curve and not self.chirp2d and not self.onoff:  # build-ups, decays: no integral
             ttk.Checkbutton(bar, text="window integral", variable=self.int_var,
                             command=self.on_integral).pack(side=tk.LEFT, padx=(6, 0))
-        if not self.chirp2d:
+        if not self.chirp2d and not self.onoff:
             ttk.Checkbutton(bar, text="FID phase", variable=self.fph_var,
                             command=self.on_fid_phase).pack(side=tk.LEFT, padx=(10 if not self.curve else 6, 0))
         if self.curve:                           # fit model and axes of the build-up or decay
@@ -5303,14 +6140,16 @@ class MainWindow:
                             command=self.on_sqrt_power).pack(side=tk.LEFT, padx=(8, 0))
         ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=10, pady=2)
         ttk.Label(bar, text="Error bars:").pack(side=tk.LEFT)
-        self.err_combo = ttk.Combobox(bar, state="readonly", width=10, values=list(ERROR_MODES.values()))
+        self.err_combo = ttk.Combobox(bar, state="readonly", width=10,
+                                      values=[ERROR_MODES[k] for k in self.err_modes])
         self.err_combo.pack(side=tk.LEFT, padx=(6, 0))
         self.err_combo.current(0)
         self.err_combo.bind("<<ComboboxSelected>>", self.on_error_mode)
         ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=10, pady=2)
         ttk.Label(bar, text="Export:").pack(side=tk.LEFT)
         ttk.Button(bar, text="Decay EPS" if self.decay else "Build-up EPS" if self.buildup
-                   else "Power EPS" if self.powdep else "Chirp EPS" if self.chirp2d else "Profile EPS",
+                   else "Power EPS" if self.powdep else "Chirp EPS" if self.chirp2d
+                   else "On/off EPS" if self.onoff else "Profile EPS",
                    command=self.save_eps).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(bar, text="CSV", width=5, command=self.export_csv).pack(side=tk.LEFT, padx=(4, 0))
         ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=10, pady=2)
@@ -5385,6 +6224,11 @@ class MainWindow:
                                       activeforeground="white", relief=tk.RAISED, bd=2, padx=10,
                                       command=self.on_abort)
         self.abort_state = None          # None, "waiting" (for dnp_core.py), "done"
+        # End loop (on/off loops): the loop ends, complete, at the start of the next cycle
+        self.endloop_button = tk.Button(st, text="End loop", font=(bold.cget("family"), 10, "bold"),
+                                        bg="#1f5fa8", fg="white", activebackground="#174a85",
+                                        activeforeground="white", relief=tk.RAISED, bd=2, padx=8,
+                                        command=self.on_end_loop)
         ttk.Button(st, text="Refresh", width=8, command=self.manual_refresh).pack(side=tk.RIGHT)
         self.live_var = tk.IntVar(value=1)
         ttk.Checkbutton(st, text="Live (every %g s)" % self.args.interval, variable=self.live_var,
@@ -5537,6 +6381,9 @@ class MainWindow:
                 self.canvas.draw_idle()
                 rows = (buildup_info(a, self.runpath) if a["buildup"] else
                         decay_info(a, self.runpath) if a["decay"] else profile_info(a, self.runpath))
+                if a.get("onoff"):
+                    rows = [q for q in rows if q[0] in ("Run", "Measure") or
+                            (q[0] == "Warning" and "(yet)" not in q[1])] + onoff_info_rows(a)
                 if a["meta"].get("queued"):
                     rows = list(rows) + [("Queue", "started from the queue (queued %s)" % a["meta"]["queued"],
                                           False)]
@@ -5548,7 +6395,8 @@ class MainWindow:
             self.int_var.set(1 if self.analyzer.phase.get("show_integral") else 0)
             self.fph_var.set(1 if self.analyzer.phase.get("show_fid_phase") else 0)
             ph = self.analyzer.phase
-            self.err_combo.current(list(ERROR_MODES).index(ph.get("error_bars", "none")))
+            em = ph.get("error_bars", "none")
+            self.err_combo.current(self.err_modes.index(em if em in self.err_modes else "none"))
             self.fitsig_var.set(1 if ph.get("fit_sigma") else 0)
             focus = self.root.focus_get()
             for e, k in ((self.noise_from, "noise_from"), (self.noise_to, "noise_to")):
@@ -5575,6 +6423,13 @@ class MainWindow:
                 ph = self.analyzer.phase
                 self.fit_combo.current(self.models.index(powdep_model(ph.get("fit_model"))))
                 self.sqrt_var.set(1 if ph.get("sqrt_power") else 0)
+            if self.onoff:
+                self.x_keys = [k for k, _, _ in a["x_choices"]]
+                self.x_combo.configure(values=[short for _, _, short in a["x_choices"]])
+                if a["onoff_x"] in self.x_keys:
+                    self.x_combo.current(self.x_keys.index(a["onoff_x"]))
+                else:
+                    self.x_combo.set(quantity_labels(a["onoff_x"])[1])
             if self.chirp2d:
                 ph = self.analyzer.phase
                 self.chirp_combo.current(list(CHIRP_Z).index(a["chirp_z"]))
@@ -5619,6 +6474,14 @@ class MainWindow:
             self.abort_button.pack(side=tk.RIGHT, padx=(0, 12))
         elif not live and self.abort_state is None and self.abort_button.winfo_manager():
             self.abort_button.pack_forget()
+        end_live = live and self.onoff and not self.end_requested()
+        if end_live and not self.endloop_button.winfo_manager():
+            self.endloop_button.pack(side=tk.RIGHT, padx=(0, 8))
+        elif not end_live and self.endloop_button.winfo_manager():
+            self.endloop_button.pack_forget()
+        if self.onoff and live and self.end_requested():
+            detail = ("End loop requested: the run ends when the cycle in progress has finished "
+                      "(at once if it is waiting for the next cycle) · ") + detail
         color = STATE_COLORS[st["kind"]]
         self.state_title.configure(text=st["title"], foreground=color if st["kind"] != "complete" else "#222222")
         self.state_detail.configure(text=detail, foreground=ERROR_FG if st["kind"] == "stopped" else "#222222")
@@ -5921,7 +6784,7 @@ class MainWindow:
             self.errrow_shown = True
 
     def on_error_mode(self, event=None):
-        mode = list(ERROR_MODES)[max(0, self.err_combo.current())]
+        mode = self.err_modes[max(0, self.err_combo.current())]
         self.set_msg(self.analyzer.set_display(error_bars=mode))
         self.update_errrow()
         self.refresh(reschedule=False)
@@ -6043,6 +6906,40 @@ class MainWindow:
         if not self.show_record(best["expno"]):
             self.set_msg("expno %d has no processed spectrum to show" % best["expno"])
 
+    def on_onoff_x(self, event=None):
+        k = self.x_combo.current()
+        if 0 <= k < len(self.x_keys):
+            self.set_msg(self.analyzer.set_display(onoff_x=self.x_keys[k]))
+            self.refresh(reschedule=False)
+
+    def end_requested(self):
+        return os.path.exists(os.path.join(os.path.dirname(os.path.abspath(self.runpath)), END_LOOP_NAME))
+
+    def on_end_loop(self):
+        """Asks, then writes end_loop.request: dnp_core.py ends the loop, complete, before the
+        next cycle (the cycle in progress is finished first)."""
+        from tkinter import messagebox
+        act = active_here(self.runpath)
+        if not act:
+            messagebox.showinfo("Not running", "This loop is not in progress on this computer.", parent=self.root)
+            self.show_state()
+            return
+        entries, paused, _ = queue_state()
+        text = ("End the on/off loop '%s'?\n\n"
+                "The cycle in progress is finished; no further cycle is started. The run then ends as "
+                "complete (it is not aborted), and its data stay where they are.%s"
+                % (act.get("label", ""), ("\n\nThe %d queued run(s) start after it%s." % (
+                    len(entries), " once the queue is resumed" if paused else "")) if entries else ""))
+        if not messagebox.askyesno("End the loop?", text, default="no", parent=self.root):
+            return
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(self.runpath)), END_LOOP_NAME), "w") as fh:
+                fh.write("by %s\n" % who_am_i())
+        except OSError as ex:
+            messagebox.showerror("Not ended", "Could not write the request:\n%s" % ex, parent=self.root)
+            return
+        self.show_state()
+
     def on_sqrt_power(self):
         self.set_msg(self.analyzer.set_display(sqrt_power=bool(self.sqrt_var.get())))
         self.refresh(reschedule=False)
@@ -6053,13 +6950,16 @@ class MainWindow:
 
     def save_eps(self):
         path = eps_path(self.runpath, "decay" if self.decay else "powdep" if self.powdep else
-                        "chirp2d" if self.chirp2d else self.buildup)
+                        "chirp2d" if self.chirp2d else "onoff" if self.onoff else self.buildup)
         w = self.canvas.get_tk_widget()
         aspect = w.winfo_height() / float(max(1, w.winfo_width()))
         try:
             write_profile_eps(path, self.last_a, aspect)
             if self.chirp2d:
                 return self.set_msg("Wrote %s (the chirp map as shown, for Adobe Illustrator)" % path, error=False)
+            if self.onoff:
+                return self.set_msg("Wrote %s (the enhancement against the x axis shown, for Adobe Illustrator)"
+                                    % path, error=False)
             self.set_msg("Wrote %s (%.1f x %.1f in, the %s as shown, for Adobe Illustrator)"
                          % (path, EPS_WIDTH, min(5.0, max(2.0, EPS_WIDTH * aspect)),
                             "decay" if self.decay else "build-up" if self.buildup else
@@ -6885,6 +7785,9 @@ def main():
     ap.add_argument("--once", action="store_true", help="draw once and exit")
     ap.add_argument("--csv", action="store_true",
                     help="also write records.csv (one row per record) whenever the PNG and TSV are written")
+    ap.add_argument("--monitor-dir", default=None,
+                    help="on/off loops: the DNP monitor's folder with its logs (default: monitor_dir in the run "
+                         "file, else %s)" % MONITOR_DIR)
     args = ap.parse_args()
 
     runpath = os.path.abspath(args.runfile)

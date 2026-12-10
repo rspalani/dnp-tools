@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 dnp_core.py  -  shared acquisition code for the DNP frequency-profile, build-up,
-and decay scripts (TopSpin / Jython)
+decay, power-dependence, chirp-grid and on/off-loop scripts (TopSpin / Jython)
 
 Not run directly. The TopSpin script fs.py (in TopSpin's py/user folder) runs
     execfile("/opt/dnptools/dnp_core.py")
@@ -11,7 +11,7 @@ version of this file; an imported module can stay cached in TopSpin's Jython
 until TopSpin is restarted.
 
 Settings files: one per kind of experiment, in /opt/nmrdata/dnp_settings, named
-<type>_<name>.py (fs_, bu_, decay_, powdep_, chirp2d_); a new one is made by copying
+<type>_<name>.py (fs_, bu_, decay_, powdep_, chirp2d_, onoff_); a new one is made by copying
 <type>_template.py there. The older names settings_<name>.py (fs) and buildup_<name>.py
 (bu) are still found, with a note naming the new name; a file only in the old folder
 /opt/nmrdata/fs_settings is not run (the message says what to copy where).
@@ -40,7 +40,7 @@ point that cannot be set on the AWG is skipped and its expno is left empty.
 
 Records: each run gets a folder inside the dataset,
     <DATA_DIR>/<DATA_NAME>/dnp_runs/<RUN_LABEL>_<type>_<YYYYMMDD-HHMMSS>_e<START_EXPNO>/
-named after the label, the type (fs, bu, decay, powdep, chirp2d) and the time the
+named after the label, the type (fs, bu, decay, powdep, chirp2d, onoff) and the time the
 run started, e.g. p1_bu_20261122-210455_e600. Runs from before November 2026 are in
 <dataset>/fs_runs/<YYYYMMDD-HHMMSS>_<RUN_LABEL>_e<START_EXPNO>/; the viewer reads both. It holds run.txt (one line per finished
 record, read by dnp_viewer.py and fs_rephase.py), log.txt (every step,
@@ -155,6 +155,25 @@ whose sweep rate (width/time, twice that for V and IV) lies in it, and ORDER
 cut short has the chirps of most interest), 'grid' row by row. run.txt has
 '# type = chirp2d', the grid, the chirps in acquisition order ('# chirps'), and two
 more columns, width (MHz) and time (us).
+
+On/off loops (TopSpin script onoff.py): 'onoff nox' runs onoff_nox.py, 'onoff' alone
+lists the onoff_*.py files, and onoff_template.py is the template. Each cycle is one ON
+record ('cw FREQ POWER') and one OFF record ('stop'), in the order ORDER ("on_then_off",
+"off_then_on", or "alternate"); a cycle starts every PERIOD_MIN minutes (a cycle that
+starts late is logged), and 'stop' is sent at the end of a cycle that ends with an ON
+record, so the microwaves are off between cycles. The loop runs N_CYCLES cycles, or with
+N_CYCLES = None until the viewer's 'End loop' writes end_loop.request into the run folder
+(looked for every second while waiting for the next cycle, and before each cycle; the
+cycle in progress is finished). Either way it is capped at MAX_CYCLES cycles and
+MAX_HOURS hours, and the expnos for the cap are reserved. A loop ended from the viewer
+ends complete, with '# loop_end = ...' before the end line. A period shorter than one
+cycle is refused. run.txt has '# type = onoff', the period, order, number of cycles and
+MONITOR_DIR (the DNP monitor's folder, whose logs the viewer reads for the temperatures
+and spin rates); the set column is the cycle.
+
+Every record's line in run.txt ends with 'zg=<YYYY-mm-dd HH:MM:SS>', the time zg was
+sent, so that its acquisition window is known (readers drop fields that start with
+'zg=' before reading the columns by position).
 
 ABORT from the viewer: the viewer's ABORT button (shown only while the run is the one
 in progress on this computer, ACTIVE_PATH) writes abort.request into the run folder and
