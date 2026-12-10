@@ -151,7 +151,10 @@ fbml-rsp.
    cp /opt/nmrdata/dnp_settings/fs_template.py /opt/nmrdata/dnp_settings/fs_<name>.py
    ```
 
-   It is Python with plain assignments: `SAMPLE`, `MAS_INFO`, the dataset
+   It is Python with plain assignments: `SAMPLE`, `MAS_INFO`, `MAS_CONTROLLER`
+   (the MAS3 spinning the sample, `"MAS3-test-stand"` (default) or
+   `"MAS3-above-console"`; written to run.txt as `mas_controller`, so the
+   Conditions plot of DNP runs shows that controller), the dataset
    (`DATA_DIR`, `DATA_NAME`, `TEMPLATE_EXPNO`; left empty, the dataset and
    expno open in TopSpin are used), `START_EXPNO`, `REPEATS`, `OFF_MODE`, the
    frequencies `FREQS` (with `frange(start, stop, step)`), `D1`, `PROFILE_NS`,

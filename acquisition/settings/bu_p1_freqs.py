@@ -18,6 +18,7 @@
 
 SAMPLE   = "Diamond P1 center"
 MAS_INFO = "13 kHz MAS, 1.3 mm diamond(c-1-3) rotor, 100 K"
+MAS_CONTROLLER = "MAS3-test-stand"   # the MAS3 spinning the sample: "MAS3-test-stand" or "MAS3-above-console"
 
 # Dataset and template expno. Values set here are used; leave DATA_DIR and
 # DATA_NAME both "" to use the dataset open in TopSpin when the script starts,

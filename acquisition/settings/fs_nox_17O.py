@@ -7,6 +7,7 @@
 
 SAMPLE   = "m-tinypol (low) in 17O dnp-juice"
 MAS_INFO = "15 kHz MAS, 1.3 mm ZrO2 rotor"
+MAS_CONTROLLER = "MAS3-test-stand"   # the MAS3 spinning the sample: "MAS3-test-stand" or "MAS3-above-console"
 
 # Dataset and template expno. Values set here are used; leave DATA_DIR and
 # DATA_NAME both "" to use the dataset open in TopSpin when the script starts,
