@@ -170,8 +170,9 @@ Each run gets a folder inside the dataset,
 `p1_fs_20261122-210455_e300`), with `run.txt`
 (one line per finished record), `log.txt`, `settings.txt` (every setting as
 used), a copy of the settings file, and the viewer's files (`viewer.log`,
-`plot.png`, `values.tsv`, `phase.txt`, and `records.csv` and `profile.eps` when
-exported). The folder travels with the dataset when it is copied. One line per
+`plot.png`, `values.tsv`, `phase.txt`, and `records.csv` and `profile.png` (or
+.eps, .svg, .pdf) when exported; every export is also copied to
+`/opt/nmrdata/export/<run id>.<ext>`). The folder travels with the dataset when it is copied. One line per
 run start and end is added to `/opt/nmrdata/dnp_runs.tsv`. `<name>` is the
 `<name>` of `fs_<name>.py`, or `RUN_LABEL` if the settings file sets it.
 
@@ -571,12 +572,21 @@ or without a display, it writes `plot.png` and `values.tsv` and exits;
   instead of the spectrum (independent of phase, window, and baseline), with
   the FID phase as an optional panel below the profile.
 - "Also plot" adds the integral of the window, or the FID phase.
-- "Export: Profile EPS" writes `profile.eps` for Adobe Illustrator (Helvetica
-  text, one path per trace and per marker, no clipping masks), 7 in wide, the
+- "Export": choose PNG (default, 300 dpi), EPS, SVG or PDF and press "Plot" to
+  write the plot alone as `profile.png` (`.eps`, `.svg`, `.pdf`), 7 in wide, the
   full page width of ACS journals (Elsevier's is 190 mm), and as high as the
-  profile on screen is in proportion (2 to 5 in). "Export: CSV" writes
-  `records.csv` (one row per record, with FID(t0), the FID phase, and the
-  window integrals).
+  profile on screen is in proportion (2 to 5 in). The EPS is for Adobe
+  Illustrator (Helvetica text, one path per trace and per marker, no clipping
+  masks); the SVG and PDF keep the text as text. "CSV" writes `records.csv`, one
+  row per record: the plotted values (`intensity_per_scan` in the mode and
+  window shown, `ppm_of_point`, `y` as plotted, `integral_per_scan`,
+  `y_integral`), FID(t0), the FID phase, and the real and magnitude window
+  integrals. Its `# key: value` header lines give the mode, the window, the
+  meaning of `y` and of every value column, and the corrections applied.
+- Each export is written next to `run.txt` and copied to
+  `/opt/nmrdata/export/<run id>.<ext>` (e.g. `p1_fs_20261122-210455_e300.png`), so
+  that it can be fetched with WinSCP from one folder. A later export of the same
+  run in the same format replaces that copy.
 - The window's size and position, the divider, and whether the spectrum side
   is shown are saved in `~/.config/fs_plot/window.txt`, so the next viewer
   opens the same way.
@@ -611,7 +621,7 @@ axis on the right.
   frequency and power of each set in its header.
 - The record pane, its settings, "Apply to all records", FID(t0), and the FID
   phase work as for a profile; the window integral is not plotted.
-- "Export: Build-up EPS" writes `buildup.eps` (as shown, same format as the
+- "Export: Plot" writes `buildup.png` (or .eps, .svg, .pdf) (as shown, same format as the
   profile EPS). `values.tsv` has the D1 and the fitted value of each record and
   the fit results in its header; `records.csv` has a `d1_s` column.
 - The expected end of a running build-up is the sum of the expected durations
@@ -647,7 +657,7 @@ with its fitted curve.
   close the records came to their target times.
 - "normalized" divides each set by its fitted S₀. Error bars, the 1/σ²
   weights, the record pane, FID(t0), and the exports work as for a build-up;
-  "Export: Decay EPS" writes `decay.eps`, `values.tsv` has t and the fitted
+  "Export: Plot" writes `decay.png` (or .eps, .svg, .pdf), `values.tsv` has t and the fitted
   value of each record, and `records.csv` has `d1_s`, `t_s`, and `target_s`.
 - With `extreme` or `max`, weak points are biased upward by noise (the largest
   of many noisy points); for a tail near the noise level, `sum` or FID(t0)
@@ -666,7 +676,7 @@ with its fitted curve.
   P½ lies above the highest power measured, so that A is an extrapolation.
 - **The rest** works as for a profile: integral, FID phase, FID(t0), error bars
   and the 1/σ² weights, click-to-record, and the CSV.
-- **Exports:** "Export: Power EPS" writes `powdep.eps`. `values.tsv` adds
+- **Exports:** "Export: Plot" writes `powdep.png` (or .eps, .svg, .pdf). `values.tsv` adds
   `drive_V`, `power_fraction`, `power_mW_cal`, and `y_fit`; `records.csv` adds
   the first three.
 
@@ -687,7 +697,7 @@ with its fitted curve.
   "repeats" error bars it shows ± its standard error, with "noise floor" the
   combined σ.
 - **Click** a cell to show its latest record on the spectrum side.
-- **Exports:** "Export: Chirp EPS" writes `chirp2d.eps` (4.6 × 3.6 in, no
+- **Exports:** "Export: Plot" writes `chirp2d.png` (or .eps, .svg, .pdf) (4.6 × 3.6 in, no
   latest-record outline). `values.tsv` adds `width_MHz`, `time_us`,
   `rate_MHz_per_us`, `ratio_to_cw`, and `cw_expno`; `records.csv` adds the first
   three.
@@ -718,7 +728,7 @@ with its fitted curve.
 - **End loop** (blue, beside ABORT RUN) appears while the loop runs on this
   computer; after a confirmation it writes `end_loop.request` into the run
   folder, and the loop ends before its next cycle.
-- **Exports:** "Export: On/off EPS" writes `onoff.eps` (the main plot).
+- **Exports:** "Export: Plot" writes `onoff.png` (or .eps, .svg, .pdf) (the main plot).
   `values.tsv` has one row per cycle: the ON and OFF expnos, start and end,
   I_on and I_off per scan, the enhancement, and the statistics of each quantity.
 

@@ -143,27 +143,35 @@ FID(t0) mode
     (main window) plots it against the mm-wave frequency in a panel below the
     profile, in any mode.
 
-EPS export (for Adobe Illustrator)
-    'Export: Profile EPS' writes profile.eps next to run.txt (<RUNFILE without
-    .txt>_profile.eps for an older run file), overwriting the previous one: the
+Exports (copied to /opt/nmrdata/export)
+    'Export' (main window): choose PNG (default, 300 dpi), EPS, SVG or PDF and press
+    'Plot' to write profile.png (.eps, .svg, .pdf) next to run.txt (<RUNFILE without
+    .txt>_profile.png for an older run file), overwriting the previous one: the
     profile as shown (with the window integral and the FID phase if these are
     shown), without the lines above the plot, the grid or the marker of the latest
     record, over the whole profile, 7 in wide (the full page width of ACS
     journals; Elsevier's is 190 mm) and as high as the window's profile is in
-    proportion (2 to 5 in). The text is Helvetica text (editable in
+    proportion (2 to 5 in). In the EPS the text is Helvetica text (editable in
     Illustrator), each trace is one path and each marker its own path, and nothing is
-    clipped to the axes, so that Illustrator shows no clipping masks.
+    clipped to the axes, so that Illustrator shows no clipping masks. The SVG and
+    the PDF keep the text as text.
+    Every export (plot or CSV) is also copied to /opt/nmrdata/export/<run id>.<ext>,
+    replacing an earlier export of the same run in the same format, so that it can
+    be fetched from one folder.
 
 CSV export
-    'Export: CSV' (main window), or --csv, writes records.csv next to run.txt
+    'CSV' (main window), or --csv, writes records.csv next to run.txt
     (<RUNFILE without .txt>_records.csv for an older run file) with one row per
     record: expno, set, kind, label, mm-wave frequency, acquisition time (acqus
-    DATE), NS, RG, GRPDLY, |FID(t0)| per NS*RG as the mean and as the linear fit,
-    the FID phase (relative and absolute), and the real and magnitude integrals of
-    the current window per scan, with the applied phase and baseline settings.
-    Lines starting with # describe these settings (MATLAB: readtable(f,
-    'CommentStyle', '#'); pandas: read_csv(f, comment='#')). With --csv the file is
-    rewritten whenever the PNG and TSV are.
+    DATE), NS, RG, GRPDLY, the plotted values (intensity_per_scan in the mode and
+    window shown, ppm_of_point, y as plotted, integral_per_scan and y_integral, as in
+    values.tsv), |FID(t0)| per NS*RG as the mean and as the linear fit, the FID
+    phase (relative and absolute), and the real and magnitude integrals of the
+    current window per scan, with the applied phase and baseline settings.
+    Lines starting with '# key: value' give the mode, the window, the meaning of
+    each value column and the settings (MATLAB: readtable(f, 'CommentStyle', '#');
+    pandas: read_csv(f, comment='#')). With --csv the file is rewritten whenever the
+    PNG and TSV are (without the copy to /opt/nmrdata/export).
 
 Build-up runs
     A run file with '# type = buildup' (written by bu.py through dnp_core.py) has
@@ -188,7 +196,7 @@ Build-up runs
     window settings, FID(t0), the FID phase and the exports work as for a
     profile; the window integral is not plotted. values.tsv then has the D1 and
     the fitted value of each record and the fit results in its header,
-    records.csv a d1_s column, and 'Export: Build-up EPS' writes buildup.eps.
+    records.csv a d1_s column, and 'Export: Plot' writes buildup.png (.eps, ...).
     The expected end of a running build-up is the sum of the expected durations
     of the records still to come (from settings.txt), and the run counts as
     quiet only when the next record is overdue. A build-up at several
@@ -220,9 +228,8 @@ Decay runs
     errors, error bars, 'normalized' (dividing by the fitted S_0), and the exports
     work as for a build-up; the ratio S_0/S_eq is the enhancement retained at t = 0
     over the equilibrium level. values.tsv has t and the fitted value of each record,
-    records.csv d1_s, t_s, and target_s columns, and 'Export: Decay EPS' writes
-    decay.eps. The 'Timing' row reports how well the records met their target
-    times.
+    records.csv d1_s, t_s, and target_s columns, and 'Export: Plot' writes decay.png
+    (.eps, ...). The 'Timing' row reports how well the records met their target times.
 
 Power-dependence runs
     A run file with '# type = powdep' (written by powdep.py) is a profile at one frequency
@@ -238,7 +245,7 @@ Power-dependence runs
     P_half) for intensities), to each set (to the means with 'repeats'), or none; the
     rows above the plot give A, P_half as a fraction and in mW, and the share of A reached
     at full power. values.tsv adds drive_V, power_fraction, power_mW_cal, and y_fit,
-    records.csv the first three, and 'Export: Power EPS' writes powdep.eps.
+    records.csv the first three, and 'Export: Plot' writes powdep.png (.eps, ...).
 
 Chirp grids
     A run file with '# type = chirp2d' (written by chirp2d.py) has, per set, one CW record
@@ -256,7 +263,7 @@ Chirp grids
     them (with 'repeats' +/- its standard error, with 'noise floor' the combined sigma).
     A click in a cell shows its latest record on the spectrum side. values.tsv adds
     width_MHz, time_us, rate_MHz_per_us, ratio_to_cw, and cw_expno, records.csv the first
-    three, and 'Export: Chirp EPS' writes chirp2d.eps.
+    three, and 'Export: Plot' writes chirp2d.png (.eps, ...).
 
 On/off loops
     A run file with '# type = onoff' (written by onoff.py) has one ON and one OFF record
@@ -275,7 +282,7 @@ On/off loops
     and the logged temperatures (or the spin rate) against the time, with the cycles
     shaded. 'End loop' (beside ABORT RUN, while the loop runs on this computer) writes
     end_loop.request into the run folder: dnp_core.py ends the loop, complete, before the
-    next cycle. values.tsv has one row per cycle; 'Export: On/off EPS' writes onoff.eps.
+    next cycle. values.tsv has one row per cycle; 'Export: Plot' writes onoff.png (.eps, ...).
 
 OFF reference (profile, power-dependence, and chirp runs)
     A run file with '# off_ref = <dataset>/<expno>' (OFF_REF in the settings) takes I_off
@@ -323,6 +330,7 @@ import argparse
 import csv
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -1311,15 +1319,48 @@ def phase_file_path(runpath):
     return output_paths(runpath)[2]
 
 
-def eps_path(runpath, buildup=False):
-    """profile.eps (buildup.eps; decay.eps with buildup='decay') next to run.txt, or <run file
-    without .txt>_profile.eps."""
-    name = ("decay.eps" if buildup == "decay" else "powdep.eps" if buildup == "powdep"
-            else "chirp2d.eps" if buildup == "chirp2d" else "onoff.eps" if buildup == "onoff"
-            else "buildup.eps" if buildup else "profile.eps")
+PLOT_FORMATS = ("PNG", "EPS", "SVG", "PDF")     # the 'Export' list; the first is the default
+EXPORT_DIR = "/opt/nmrdata/export"              # every export is also copied here as <run id>.<ext>
+PNG_DPI = 300
+
+
+def plot_path(runpath, kind=False, fmt="EPS"):
+    """profile.<ext> (buildup, decay, powdep, chirp2d or onoff.<ext> with kind) next to run.txt,
+    or <run file without .txt>_profile.<ext>; ext is fmt in lower case."""
+    name = ("decay" if kind == "decay" else "powdep" if kind == "powdep"
+            else "chirp2d" if kind == "chirp2d" else "onoff" if kind == "onoff"
+            else "buildup" if kind else "profile") + "." + fmt.lower()
     if is_run_folder_layout(runpath):
         return os.path.join(os.path.dirname(runpath), name)
     return (runpath[:-4] if runpath.endswith(".txt") else runpath) + "_" + name
+
+
+def eps_path(runpath, buildup=False):
+    return plot_path(runpath, buildup, "EPS")
+
+
+def export_copy(path, runpath, export_dir=None):
+    """Copies an exported file to <export_dir>/<run id>.<ext> (replacing an earlier export of
+    the same run in that format) and returns that path."""
+    d = export_dir or EXPORT_DIR
+    if not os.path.isdir(d):
+        os.makedirs(d)
+        try:
+            os.chmod(d, 0o777)      # every account on the PC exports here
+        except OSError:
+            pass
+    rid = run_label(runpath)
+    if rid.endswith(".txt"):
+        rid = rid[:-4]
+    dest = os.path.join(d, rid + os.path.splitext(path)[1])
+    tmp = dest + ".tmp"
+    shutil.copyfile(path, tmp)
+    os.replace(tmp, dest)
+    try:
+        os.chmod(dest, 0o666)       # another account may export the same run later
+    except OSError:
+        pass
+    return dest
 
 
 def csv_path(runpath):
@@ -4420,28 +4461,54 @@ class Analyzer:
                 "" if date is None else "%d" % date,
                 f.get("ns") if f.get("ns") is not None else (r["ns"] if r["ns"] is not None else ""),
                 g6(f.get("rg")), g6(f.get("grpdly")),
+                g6(r.get("value")), "" if r.get("at") is None else "%.2f" % r["at"],
+                g6(r.get("y")), g6(r.get("integral")), g6(r.get("yi")),
                 g6(f.get("mean")), g6(f.get("fit")),
                 "" if f.get("phase_rel") is None else "%.2f" % f["phase_rel"],
                 "" if f.get("phase") is None else "%.2f" % f["phase"],
                 g6(re_i), g6(mag_i),
                 "; ".join([x for x in (f.get("note", ""), inote) if x])])
         n = a["fid_n"]
+        fidm = a["fid_mode"]
+        if a.get("off_ref_used"):
+            ydef = "%s_on / %s_off - 1, I_off = the OFF reference of the run" % (("FID(t0)",) * 2 if fidm else ("I", "I"))
+        elif a["use_enh"]:
+            ydef = "%s_on / %s_off - 1, I_off = the start OFF of the set" % (("FID(t0)",) * 2 if fidm else ("I", "I"))
+        else:
+            ydef = "intensity_per_scan (no OFF reference)"
+        st = phase_status(a)
         head = [
-            "dnp_viewer.py records of run %s, written %s" % (run_label(self.runpath),
-                                                         time.strftime("%Y-%m-%d %H:%M:%S")),
-            "fid_t0_*: |fid| at t0 divided by NS*RG, from the N = %d complex points c[g:g+N], "
-            "g = ceil(GRPDLY); mean = mean |c|, fit = straight line fitted to |c| against the point "
-            "index, evaluated at t = GRPDLY; the viewer uses %s" % (n, "fit" if a["fid_fit"] else "mean"),
-            "fid_phase_deg: arg(mean c[g:g+N]) minus the median over the ON records (%s), wrapped to "
-            "(-180, 180]; fid_phase_abs_deg: without that reference"
-            % ("none" if a["fid_ref"] is None else "%.2f deg" % a["fid_ref"]),
-            "*_integral_per_scan: integral over the %s (sum of the points times the ppm step) / NS; "
-            "real: %s; magnitude: |1r + i*1i|%s"
-            % (window_text(a), describe_phase(dict(ph, magnitude=False, baseline=False), window=False),
-               "; baseline polynomial order %d on both" % ph["order"] if ph["baseline"] else "; no baseline"),
-            "acq_time: acqus DATE in the local time of the computer that wrote this file"]
+            ("file", "dnp_viewer.py records.csv, one row per record"),
+            ("run", run_label(self.runpath)),
+            ("written", time.strftime("%Y-%m-%d %H:%M:%S")),
+            ("plotted_value", "intensity_per_scan, y: the values the viewer plots"),
+            ("mode", mode_label(a["mode"], a) if fidm else a["mode"]),
+            ("window", "not used (FID(t0))" if fidm else window_text(a)),
+            ("intensity_per_scan", "FID(t0) / (NS*RG)" if fidm else
+             {"extreme": "the point of largest |value| in the window / NS",
+              "max": "the largest point in the window / NS",
+              "sum": "the sum of the points in the window / NS"}.get(a["mode"], a["mode"] + " / NS")),
+            ("ppm_of_point", "ppm of the point used (extreme, max); empty for sum and FID(t0)"),
+            ("y", ydef),
+            ("integral_per_scan", "integral over the %s (sum of the points times the ppm step) / NS, "
+             "with the viewer's phase, magnitude and baseline settings" % window_text(a)),
+            ("y_integral", "the same ratio as y for integral_per_scan; empty when not computed"),
+            ("correction", "; ".join(st) if st else "phase as processed by TopSpin"),
+            ("fid_t0", "|fid| at t0 divided by NS*RG, from the N = %d complex points c[g:g+N], "
+             "g = ceil(GRPDLY); mean = mean |c|, fit = straight line fitted to |c| against the point "
+             "index, evaluated at t = GRPDLY; the viewer uses %s" % (n, "fit" if a["fid_fit"] else "mean")),
+            ("fid_phase_deg", "arg(mean c[g:g+N]) minus the median over the ON records (%s), wrapped to "
+             "(-180, 180]; fid_phase_abs_deg: without that reference"
+             % ("none" if a["fid_ref"] is None else "%.2f deg" % a["fid_ref"])),
+            ("real_integral_per_scan", "integral over the %s / NS, real part; magnitude_integral_per_scan: "
+             "of |1r + i*1i|; phase %s%s"
+             % (window_text(a), describe_phase(dict(ph, magnitude=False, baseline=False), window=False),
+                "; baseline polynomial order %d on both" % ph["order"] if ph["baseline"] else "; no baseline")),
+            ("acq_time", "acqus DATE in the local time of the computer that wrote this file")]
+        head = ["%s: %s" % kv for kv in head]
         cols = ["expno", "set", "kind", "label", "freq_GHz", "acq_time", "acq_epoch_s", "ns", "rg",
-                "grpdly", "fid_t0_mean_per_ns_rg", "fid_t0_fit_per_ns_rg", "fid_phase_deg",
+                "grpdly", "intensity_per_scan", "ppm_of_point", "y", "integral_per_scan",
+                "y_integral", "fid_t0_mean_per_ns_rg", "fid_t0_fit_per_ns_rg", "fid_phase_deg",
                 "fid_phase_abs_deg", "real_integral_per_scan", "magnitude_integral_per_scan", "note"]
         if a.get("buildup") or a.get("decay"):   # D1 after the frequency
             cols.insert(5, "d1_s")
@@ -4471,7 +4538,7 @@ class Analyzer:
             head.append("rate_MHz_per_us: %swidth / time" % ("2 x " if chirp_factor(a["meta"].get("shape", "I")) == 2
                                                              else ""))
         if a.get("off_ref") is not None:
-            head.append(off_ref_text(a, True))
+            head.append("off_reference: " + off_ref_text(a, True))
         if a.get("error_bars") == "noise":       # noise-floor sigmas at the end
             cols += ["noise_sigma_point_per_scan", "sigma_value", "sigma_integral"]
             head.append("noise_sigma_point_per_scan: noise of one spectrum point; sigma_value: of the "
@@ -5853,16 +5920,32 @@ def write_profile_eps(path, a, aspect=None):
         for ln in lines:
             ln.set_clip_on(False)
         fig.tight_layout()
-        tmp = path + ".tmp"
-        fig.savefig(tmp, format="eps")
-    with open(tmp, encoding="latin-1") as fh:
-        ps = fh.read()
-    with open(tmp, "w", encoding="latin-1") as fh:
-        fh.write(eps_for_illustrator(ps))
-    os.replace(tmp, path)
+        save_eps_for_illustrator(fig, path)
+
+
+FIGURE_RC = {
+    "pdf.use14corefonts": True,        # PDF: Helvetica as text, nothing embedded (as the EPS)
+    "svg.fonttype": "none",            # SVG: text as text
+}
 
 
 def save_eps_for_illustrator(fig, path):
+    """Writes fig to path in the format of its extension: .eps for Adobe Illustrator (below),
+    .pdf and .svg with the text as text, .png at PNG_DPI on white."""
+    ext = os.path.splitext(path)[1].lower().lstrip(".")
+    if ext in ("png", "pdf", "svg"):
+        tmp = path + ".tmp"
+        with matplotlib.rc_context(dict(EPS_RC, **FIGURE_RC)), warnings.catch_warnings():
+            warnings.simplefilter("ignore")      # PNG without Helvetica installed: a similar font
+            fm_log = logging.getLogger("matplotlib.font_manager")
+            level = fm_log.level
+            fm_log.setLevel(logging.ERROR)
+            try:
+                fig.savefig(tmp, format=ext, dpi=PNG_DPI if ext == "png" else None, facecolor="white")
+            finally:
+                fm_log.setLevel(level)
+        os.replace(tmp, path)
+        return
     tmp = path + ".tmp"
     fig.savefig(tmp, format="eps")
     with open(tmp, encoding="latin-1") as fh:
@@ -6228,10 +6311,10 @@ class MainWindow:
         self.err_combo.bind("<<ComboboxSelected>>", self.on_error_mode)
         ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=10, pady=2)
         ttk.Label(bar, text="Export:").pack(side=tk.LEFT)
-        ttk.Button(bar, text="Decay EPS" if self.decay else "Build-up EPS" if self.buildup
-                   else "Power EPS" if self.powdep else "Chirp EPS" if self.chirp2d
-                   else "On/off EPS" if self.onoff else "Profile EPS",
-                   command=self.save_eps).pack(side=tk.LEFT, padx=(6, 0))
+        self.fmt_combo = ttk.Combobox(bar, state="readonly", width=5, values=list(PLOT_FORMATS))
+        self.fmt_combo.pack(side=tk.LEFT, padx=(6, 0))
+        self.fmt_combo.current(0)
+        ttk.Button(bar, text="Plot", width=5, command=self.save_eps).pack(side=tk.LEFT, padx=(4, 0))
         ttk.Button(bar, text="CSV", width=5, command=self.export_csv).pack(side=tk.LEFT, padx=(4, 0))
         ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=10, pady=2)
         self.spec_btn = ttk.Button(bar, text="Hide spectrum", width=13, command=self.toggle_spectrum)
@@ -7030,23 +7113,30 @@ class MainWindow:
         self.refresh(reschedule=False)
 
     def save_eps(self):
-        path = eps_path(self.runpath, "decay" if self.decay else "powdep" if self.powdep else
-                        "chirp2d" if self.chirp2d else "onoff" if self.onoff else self.buildup)
+        """'Export: <format> Plot': the plot alone in the chosen format, next to run.txt and in
+        EXPORT_DIR as <run id>.<ext>."""
+        fmt = self.fmt_combo.get() or PLOT_FORMATS[0]
+        path = plot_path(self.runpath, "decay" if self.decay else "powdep" if self.powdep else
+                         "chirp2d" if self.chirp2d else "onoff" if self.onoff else self.buildup, fmt)
         w = self.canvas.get_tk_widget()
         aspect = w.winfo_height() / float(max(1, w.winfo_width()))
         try:
             write_profile_eps(path, self.last_a, aspect)
-            if self.chirp2d:
-                return self.set_msg("Wrote %s (the chirp map as shown, for Adobe Illustrator)" % path, error=False)
-            if self.onoff:
-                return self.set_msg("Wrote %s (the enhancement against the x axis shown, for Adobe Illustrator)"
-                                    % path, error=False)
-            self.set_msg("Wrote %s (%.1f x %.1f in, the %s as shown, for Adobe Illustrator)"
-                         % (path, EPS_WIDTH, min(5.0, max(2.0, EPS_WIDTH * aspect)),
-                            "decay" if self.decay else "build-up" if self.buildup else
-                            "power dependence" if self.powdep else "profile"), error=False)
         except Exception as ex:
-            self.set_msg("Could not write %s: %s" % (path, ex))
+            return self.set_msg("Could not write %s: %s" % (path, ex))
+        self.report_export(path, "the %s as shown%s" % (
+            "chirp map" if self.chirp2d else "enhancement" if self.onoff else "decay" if self.decay
+            else "build-up" if self.buildup else "power dependence" if self.powdep else "profile",
+            ", for Adobe Illustrator" if fmt == "EPS" else ""))
+
+    def report_export(self, path, what):
+        """Copies path to EXPORT_DIR and says where both are."""
+        try:
+            dest = export_copy(path, self.runpath)
+        except Exception as ex:
+            return self.set_msg("Wrote %s (%s), but could not copy it to %s: %s"
+                                % (path, what, EXPORT_DIR, ex))
+        self.set_msg("Wrote %s (%s); copy: %s" % (os.path.basename(path), what, dest), error=False)
 
     def export_csv(self):
         path = csv_path(self.runpath)
@@ -7055,11 +7145,11 @@ class MainWindow:
         try:
             a = self.analyzer.run(force_fid=True)
             self.analyzer.write_csv(path, a)
-            self.set_msg("Wrote %s (%d records)" % (path, len(a["results"])), error=False)
         except Exception as ex:
-            self.set_msg("Could not write %s: %s" % (path, ex))
+            return self.set_msg("Could not write %s: %s" % (path, ex))
         finally:
             self.root.configure(cursor="")
+        self.report_export(path, "%d records" % len(a["results"]))
 
     # -- phase ----------------------------------------------------------------
     def apply_phase(self, ph):
