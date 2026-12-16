@@ -25,12 +25,20 @@
 # files), and listed in /opt/nmrdata/dnp_runs.tsv. The viewer plots the
 # intensity against D1 and fits the build-up.
 
+# ===== Sample and conditions: fill in ALL of these before every run =====
+# The run does not start while one of the first five is blank. They make the
+# title and go into run.txt.
+SAMPLE     = ""                     # what is packed in the rotor
+ROTOR_TYPE = ""                     # "ZrO2", or "diamond" + its name from the rotor log, e.g. "diamond C1-3"
+ROTOR_SIZE = "1.3 mm"
+MAS_KHZ    = ""                     # spinning rate in kHz (0 = static)
+TEMP_K     = ""                     # sample temperature in K, or "RT"
+NOTES      = ""                     # optional: anything else worth knowing
+# =========================================================================
+
 # Short name used in the run folder name and the index. Leave it out to use
 # <name> from the file name bu_<name>.py (the type is added to the folder name).
 #RUN_LABEL = "name"
-
-SAMPLE   = "sample description"          # shown in the dialog, the titles and the plot
-MAS_INFO = "MAS rate, rotor, temperature"
 
 # Dataset and template expno. Values set here are used; leave DATA_DIR and
 # DATA_NAME both "" to use the dataset open in TopSpin when the script starts,

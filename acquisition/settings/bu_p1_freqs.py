@@ -12,12 +12,20 @@
 # affects every frequency alike. The viewer fits each frequency's build-up separately
 # ('Fit' and 'normalized' compare the build-up times directly).
 
+# ===== Sample and conditions: fill in ALL of these before every run =====
+# The run does not start while one of the first five is blank. They make the
+# title and go into run.txt.
+SAMPLE     = "Diamond P1 center"    # what is packed in the rotor
+ROTOR_TYPE = "diamond C1-3"         # "ZrO2", or "diamond" + its name from the rotor log, e.g. "diamond C1-3"
+ROTOR_SIZE = "1.3 mm"
+MAS_KHZ    = 13                     # spinning rate in kHz (0 = static)
+TEMP_K     = 100                    # sample temperature in K, or "RT"
+NOTES      = ""                     # optional: anything else worth knowing
+# =========================================================================
+
 # Short name used in the run folder name and the index. Leave it out to use
 # <name> from the file name bu_<name>.py (the type is added to the folder name).
 #RUN_LABEL = "name"
-
-SAMPLE   = "Diamond P1 center"
-MAS_INFO = "13 kHz MAS, 1.3 mm diamond(c-1-3) rotor, 100 K"
 
 # Dataset and template expno. Values set here are used; leave DATA_DIR and
 # DATA_NAME both "" to use the dataset open in TopSpin when the script starts,

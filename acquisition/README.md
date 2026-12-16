@@ -151,7 +151,15 @@ fbml-rsp.
    cp /opt/nmrdata/dnp_settings/fs_template.py /opt/nmrdata/dnp_settings/fs_<name>.py
    ```
 
-   It is Python with plain assignments: `SAMPLE`, `MAS_INFO`, the dataset
+   It starts with the sample and conditions: `SAMPLE`, `ROTOR_TYPE` (`"ZrO2"`, or
+   `"diamond"` with the rotor's name from the rotor log, e.g. `"diamond C1-3"`),
+   `ROTOR_SIZE`, `MAS_KHZ`, `TEMP_K` (K, or `"RT"`) and the optional `NOTES`. A run
+   does not start while one of the first five is blank; they make the title line
+   (`MAS_INFO`, built from them) and are written to run.txt one per line
+   (`# rotor_type = ...`). An older file with only the free-text `MAS_INFO` still
+   runs, with a note in the dialog.
+
+   It is Python with plain assignments: the sample and conditions, the dataset
    (`DATA_DIR`, `DATA_NAME`, `TEMPLATE_EXPNO`; left empty, the dataset and
    expno open in TopSpin are used), `START_EXPNO`, `REPEATS`, `OFF_MODE`, the
    frequencies `FREQS` (with `frange(start, stop, step)`), `D1`, `PROFILE_NS`,

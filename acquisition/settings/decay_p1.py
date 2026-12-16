@@ -10,12 +10,20 @@
 # that signal, so a higher RG may be possible (check the first reference for an ADC
 # overflow message). About 5.5 h in all. decay_template.py explains every setting.
 
+# ===== Sample and conditions: fill in ALL of these before every run =====
+# The run does not start while one of the first five is blank. They make the
+# title and go into run.txt.
+SAMPLE     = "Diamond P1 center"    # what is packed in the rotor
+ROTOR_TYPE = "ZrO2"                 # "ZrO2", or "diamond" + its name from the rotor log, e.g. "diamond C1-3"
+ROTOR_SIZE = "1.3 mm"
+MAS_KHZ    = 13                     # spinning rate in kHz (0 = static)
+TEMP_K     = 100                    # sample temperature in K, or "RT"
+NOTES      = ""                     # optional: anything else worth knowing
+# =========================================================================
+
 # Short name used in the run folder name and the index. Leave it out to use
 # <name> from the file name decay_<name>.py (the type is added to the folder name).
 #RUN_LABEL = "name"
-
-SAMPLE   = "Diamond P1 center"
-MAS_INFO = "13 kHz MAS, 1.3 mm Zirconia rotor, 100 K"
 
 # Dataset and template expno, as for profiles and build-ups: leave DATA_DIR and
 # DATA_NAME both "" to use the dataset open in TopSpin, and TEMPLATE_EXPNO = None to

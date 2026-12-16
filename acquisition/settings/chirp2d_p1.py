@@ -16,10 +16,18 @@
 # can point to an OFF record of an earlier run with the same RG and D1 for I_on/I_off - 1.
 # chirp2d_template.py explains every setting.
 
-#RUN_LABEL = "p1"
+# ===== Sample and conditions: fill in ALL of these before every run =====
+# The run does not start while one of the first five is blank. They make the
+# title and go into run.txt.
+SAMPLE     = "Diamond P1 center"    # what is packed in the rotor
+ROTOR_TYPE = "diamond C1-3"         # "ZrO2", or "diamond" + its name from the rotor log, e.g. "diamond C1-3"
+ROTOR_SIZE = "1.3 mm"
+MAS_KHZ    = 2.3                    # spinning rate in kHz (0 = static)
+TEMP_K     = 100                    # sample temperature in K, or "RT"
+NOTES      = ""                     # optional: anything else worth knowing
+# =========================================================================
 
-SAMPLE   = "Diamond P1 center"
-MAS_INFO = "1.3 mm rotor, 100 K"
+#RUN_LABEL = "p1"
 
 DATA_DIR       = ""
 DATA_NAME      = ""

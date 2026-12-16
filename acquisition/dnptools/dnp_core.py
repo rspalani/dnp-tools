@@ -1177,10 +1177,99 @@ def queue_settings(args=None):
     queue_command(args)
 
 
+# ---- Sample and conditions header of the settings files (December 2026) -----------
+# SAMPLE, ROTOR_TYPE, ROTOR_SIZE, MAS_KHZ and TEMP_K must all be filled in; NOTES is
+# optional. MAS_INFO is built from them (the title, run.txt and the viewer use it), and
+# each is written to run.txt on its own line. A settings file that has only the old
+# free-text MAS_INFO still runs, with a note in the dialog asking for the new fields.
+CONDITION_FIELDS = [("ROTOR_TYPE", "rotor_type"), ("ROTOR_SIZE", "rotor_size"),
+                    ("MAS_KHZ", "mas_khz"), ("TEMP_K", "temp_k"), ("NOTES", "notes")]
+CONDITION_REQUIRED = ["SAMPLE", "ROTOR_TYPE", "ROTOR_SIZE", "MAS_KHZ", "TEMP_K"]
+ROTOR_NAME_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{1,3})[-_ ]?(\d+)[-_](\d+)(?![0-9])")
+
+
+def blank(v):
+    return v is None or str(v).strip() == ""
+
+
+def num_text(v):
+    """'13' for 13, 13.0 or ' 13 '; None if v is not a number."""
+    try:
+        return "%g" % float(str(v).strip())
+    except CATCH:
+        return None
+
+
+def settings_conditions(S):
+    """(conditions, MAS_INFO, error) from the header fields of the settings S.
+    conditions: [(run.txt name, value)], or None for an old file without the fields
+    (MAS_INFO is then S's own). error: text for an error box, or ""."""
+    if not [n for n, k in CONDITION_FIELDS if n in S]:
+        if not blank(S.get("MAS_INFO")):
+            SETTINGS_NOTES.append("This settings file has the old free-text MAS_INFO. Please replace "
+                                  "it with ROTOR_TYPE, ROTOR_SIZE, MAS_KHZ and TEMP_K (see the template).")
+        else:
+            SETTINGS_NOTES.append("No rotor, MAS rate or temperature given: add ROTOR_TYPE, ROTOR_SIZE, "
+                                  "MAS_KHZ and TEMP_K at the top of the settings file (see the template).")
+        return None, S.get("MAS_INFO", ""), ""
+    problems = ["%s is blank" % n for n in CONDITION_REQUIRED if blank(S.get(n))]
+    rotor = re.sub(r"\s+", " ", str(S.get("ROTOR_TYPE") or "").strip())
+    if rotor:
+        m = ROTOR_NAME_RE.search(rotor)
+        if m:
+            name = "%s%s-%s" % (m.group(1).upper(), m.group(2), m.group(3))
+            rest = (rotor[:m.start()] + " " + rotor[m.end():]).replace("(", " ").replace(")", " ")
+            rotor = (re.sub(r"\s+", " ", rest).strip() + " " + name).strip()
+        elif re.search(r"diamond", rotor, re.I):
+            problems.append("ROTOR_TYPE says diamond but not which rotor: add its name from the "
+                            "rotor log, e.g. \"diamond C1-3\"")
+        if re.match(r"^(zirconia|zro2)$", rotor, re.I):
+            rotor = "ZrO2"
+        rotor = re.sub(r"(?i)\bdiamond\b", "diamond", rotor)
+    size = str(S.get("ROTOR_SIZE") or "").strip()
+    if size and num_text(size) is not None:
+        size = "%s mm" % num_text(size)
+    mas = S.get("MAS_KHZ")
+    if not blank(mas) and num_text(mas) is None:
+        problems.append("MAS_KHZ must be a number in kHz (0 = static), not %r" % (mas,))
+    mas = num_text(mas) if not blank(mas) else ""
+    temp = S.get("TEMP_K")
+    if not blank(temp):
+        if str(temp).strip().upper() in ("RT", "ROOM TEMPERATURE"):
+            temp = "RT"
+        elif num_text(temp) is not None:
+            temp = "%s K" % num_text(temp)
+        else:
+            problems.append("TEMP_K must be a number in K, or \"RT\", not %r" % (temp,))
+            temp = ""
+    else:
+        temp = ""
+    if problems:
+        return None, "", ("The sample and conditions at the top of the settings file are not complete:\n  "
+                          + "\n  ".join(problems))
+    notes = re.sub(r"\s+", " ", str(S.get("NOTES") or "").strip())
+    mas_info = "%s kHz MAS, %s %s rotor, %s" % (mas, size, rotor, temp)
+    if not blank(S.get("MAS_INFO")) and str(S["MAS_INFO"]).strip() != mas_info:
+        SETTINGS_NOTES.append("MAS_INFO is ignored: the conditions are taken from ROTOR_TYPE, "
+                              "ROTOR_SIZE, MAS_KHZ and TEMP_K.")
+    conds = [("rotor_type", rotor), ("rotor_size", size), ("mas_khz", mas), ("temp", temp),
+             ("notes", notes)]
+    return conds, mas_info, ""
+
+
 def check_settings(S, table, hint=""):
     """All settings of table, with the defaults for those not in S; None (after an error
     box) if S has an unknown setting or lacks a required one. hint: added to the box
     when there are unknown settings."""
+    conds, mas_info, cond_err = settings_conditions(S)
+    if cond_err:
+        ERRMSG("dnp_core.py: %s\nNothing was started." % cond_err)
+        return None
+    S = dict(S)
+    for n, k in CONDITION_FIELDS:
+        S.pop(n, None)
+    if conds is not None:
+        S["MAS_INFO"] = mas_info
     names = [n for n, d in table]
     unknown = sorted([k for k in S.keys() if k.isupper() and k not in names])
     missing = [n for n, d in table
@@ -1203,6 +1292,7 @@ def check_settings(S, table, hint=""):
             c[n] = list(d)
         else:
             c[n] = d
+    c["_CONDITIONS"] = conds
     return c
 
 
@@ -3093,6 +3183,8 @@ def run_records(c, job, source):
                 fh.write(line + "\n")
             for n, d in job["table"]:
                 fh.write("%s = %r\n" % (n, used[n]))
+            for k, v in (c.get("_CONDITIONS") or []):
+                fh.write("%s = %r\n" % (k.upper(), v))
         finally:
             fh.close()
     except CATCH as ex:
@@ -3125,6 +3217,8 @@ def run_records(c, job, source):
     def run_file_header():
         text = job["header"](run_id, ds_root, peak_str, now_str())
         text = text.replace("# columns:", "# code_version = %s\n# columns:" % code_version(), 1)
+        for k, v in (c.get("_CONDITIONS") or []):
+            text = text.replace("# columns:", "# %s = %s\n# columns:" % (k, v), 1)
         text = re.sub(r"(# columns:[^\n]*)", lambda m: m.group(1) + ", zg=<time zg was sent> (last field)",
                       text, count=1)
         if off_ref_path:

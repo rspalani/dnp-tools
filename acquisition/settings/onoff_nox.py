@@ -7,8 +7,16 @@
 # The DNP monitor must be running (it logs the temperatures and spin rates).
 # onoff_template.py explains every setting.
 
-SAMPLE   = "m-tinypol"
-MAS_INFO = "11 kHz MAS, 1.3 mm Diamond rotor"
+# ===== Sample and conditions: fill in ALL of these before every run =====
+# The run does not start while one of the first five is blank. They make the
+# title and go into run.txt.
+SAMPLE     = "m-tinypol"            # what is packed in the rotor
+ROTOR_TYPE = "diamond C1-4"         # "ZrO2", or "diamond" + its name from the rotor log, e.g. "diamond C1-3"
+ROTOR_SIZE = "1.3 mm"
+MAS_KHZ    = 13                     # spinning rate in kHz (0 = static)
+TEMP_K     = ""                     # sample temperature in K, or "RT"
+NOTES      = ""                     # optional: anything else worth knowing
+# =========================================================================
 
 DATA_DIR       = ""          # e.g. "/opt/nmrdata/rsh"
 DATA_NAME      = ""          # e.g. "2610_4"

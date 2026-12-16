@@ -5,8 +5,16 @@
 # confirmation dialog shows them in large type. fs_template.py explains
 # every setting. UPPERCASE names are settings, lowercase names are helpers.
 
-SAMPLE   = "m-tinypol (low) in 17O dnp-juice"
-MAS_INFO = "15 kHz MAS, 1.3 mm ZrO2 rotor"
+# ===== Sample and conditions: fill in ALL of these before every run =====
+# The run does not start while one of the first five is blank. They make the
+# title and go into run.txt.
+SAMPLE     = "m-tinypol (low) in 17O dnp-juice" # what is packed in the rotor
+ROTOR_TYPE = "ZrO2"                 # "ZrO2", or "diamond" + its name from the rotor log, e.g. "diamond C1-3"
+ROTOR_SIZE = "1.3 mm"
+MAS_KHZ    = 15                     # spinning rate in kHz (0 = static)
+TEMP_K     = ""                     # sample temperature in K, or "RT"
+NOTES      = ""                     # optional: anything else worth knowing
+# =========================================================================
 
 # Dataset and template expno. Values set here are used; leave DATA_DIR and
 # DATA_NAME both "" to use the dataset open in TopSpin when the script starts,
