@@ -37,8 +37,11 @@ DELETE_AFTER_DAYS below). Read a compressed log with zcat, or pandas.read_csv.
 
 MAS3 access is read-only: the spin rate comes from /DeviceStatus.html (no
 login) and the pressures from a plain read of the Manual Rotation page with a
-login session. The program only ever submits the login and logout forms; it
-never submits any form of the Manual Rotation page.
+login session. When service_user is set for a controller, that login is used
+instead, and the main (gas supply) and tank pressures are also read, every
+10 s, from the Service > Diagnosis Informations page, which only the Service
+user may open. The program only ever submits the login and logout forms; it
+never submits any form of those pages.
 
 AMC 527: the status comes from the AWG server's read-only status port (1235;
 awg_dnp_server.m with the status port). The monitor keeps one connection to it
@@ -139,6 +142,9 @@ YLABEL_EDGE_PX = 17            # plot y labels: their axis-side edge this far fr
 MAS_COLORS = ("#5b2a86", "#1b7a3e", "#8a5a00")   # banner/plot colour, in config order
 MAS_POLL_INTERVAL_S = 1.0      # spin rate (DeviceStatus.html) is read this often
 MAS_PRESSURE_EVERY_S = 2.0     # pressures (Manual Rotation page) are read this often
+MAS_SUPPLY_EVERY_S = 10.0      # main/tank pressure (Service > Diagnosis Informations) is read this often
+SUPPLY_STALE_AFTER_S = 25.0    # older main/tank readings are shown/logged as missing
+MAIN_PRESSURE_MIN_MBAR = 4000  # below this the MAS3 makes a safety stop (Bruker MAS III manual, 6.7)
 MAS_REQUEST_TIMEOUT_S = 2.0
 MAS_RELOGIN_AFTER_S = 30.0     # minimum time between login attempts
 MAS_ERROR_LOG_EVERY_S = 60.0   # an unreachable controller writes one error row per minute
@@ -152,6 +158,7 @@ MAS_CSV_COLUMNS = [
     "spin_rate_hz", "signal_level_pct", "signal_note", "gain", "status",
     "bearing_mbar", "bearing_sense_mbar", "drive_mbar",
     "frame_cooling", "frame_cooling_set_mbar", "rotation_state",
+    "main_mbar", "tank_mbar",
 ]
 
 # --- Lake Shore 336 (unchanged from lakeshore336_logger.py) -------------------
@@ -374,18 +381,27 @@ DEFAULT_CONFIG_TEXT = """\
 #   user, password  login used only to READ the pressures from the Manual
 #                   Rotation page (nothing is ever submitted to that page)
 #   read_pressures  yes/no; "no" skips the login and shows spin rate only
+#   service_user, service_password
+#                   optional Service login. When set, it is used instead of
+#                   user/password, and the main (gas supply) and tank pressures
+#                   are also read from Service > Diagnosis Informations, which
+#                   the Administrator login cannot open. Pages are only read.
 
 [MAS3-test-stand]
 ip = 192.0.2.10
 user = Administrator
 password = admin
 read_pressures = yes
+service_user =
+service_password =
 
 [MAS3-above-console]
 ip = 192.0.2.20
 user = Administrator
 password = admin
 read_pressures = yes
+service_user =
+service_password =
 
 [LakeShore336]
 # hold_minutes: how long "Hold view" under the plots keeps unticked traces
@@ -505,6 +521,8 @@ def load_config(path):
             "user": section.get("user", "Administrator"),
             "password": section.get("password", "admin"),
             "read_pressures": read_pressures,
+            "service_user": section.get("service_user", "").strip(),
+            "service_password": section.get("service_password", ""),
             "color": MAS_COLORS[len(controllers) % len(MAS_COLORS)],
         }
     if not controllers:
@@ -598,11 +616,33 @@ def parse_manual_rotation(html):
     return values
 
 
+DIAGNOSIS_PATH = "/ewp/device/service/DiagnosisInformations/"
+SUPPLY_KEYS = ("main_mbar", "tank_mbar")
+MAIN_RE = re.compile(r"Main Pressure\s*\(intern\)\s*(-?[\d.]+)\s*mbar", re.I)
+TANK_RE = re.compile(r"Tank Pressure\s*\(extern\)\s*(-?[\d.]+)\s*mbar", re.I)
+
+
+def parse_diagnosis(html):
+    """
+    Main and tank pressures from the Diagnosis Informations page; NeedLogin if refused.
+    Its Pressures table reads e.g. "Main Pressure (intern) 6209 mbar  Tank Pressure (extern) 6033 mbar".
+    """
+    if "<title>Access Denied" in html or "Main Pressure" not in html:
+        raise NeedLogin()
+    text = page_to_text(html)
+    values = {}
+    for key, pattern in (("main_mbar", MAIN_RE), ("tank_mbar", TANK_RE)):
+        match = pattern.search(text)
+        values[key] = float(match.group(1)) if match else None
+    return values
+
+
 class ManualRotationReader:
     """
     Reads the pressures with a login session. The only requests it ever makes:
-      POST /ewp/login (user, password), GET the Manual Rotation page with
-      ?session=..., and POST /ewp/logout (session) when the program stops.
+      POST /ewp/login (user, password), GET the Manual Rotation page (and, with
+      the Service login, the Diagnosis Informations page) with ?session=...,
+      and POST /ewp/logout (session) when the program stops.
     """
 
     def __init__(self, host, user, password, timeout):
@@ -635,24 +675,30 @@ class ManualRotationReader:
         self.login_error = ""
 
     def read(self):
+        return self._read_page(MANUAL_ROTATION_PATH, parse_manual_rotation, "Manual Rotation")
+
+    def read_supply(self):
+        return self._read_page(DIAGNOSIS_PATH, parse_diagnosis, "Diagnosis Informations")
+
+    def _read_page(self, path, parse, title):
         if self.session is None:
             if not self._login_allowed():
                 raise PermissionError(self.login_error or "not logged in")
             self._login()
-        html = self._request(MANUAL_ROTATION_PATH + "?session=" + self.session)
+        html = self._request(path + "?session=" + self.session)
         try:
-            return parse_manual_rotation(html)
+            return parse(html)
         except NeedLogin:
             self.session = None              # session expired or was ended elsewhere
             if not self._login_allowed():
                 raise PermissionError("session ended; logging in again shortly")
             self._login()
-            html = self._request(MANUAL_ROTATION_PATH + "?session=" + self.session)
+            html = self._request(path + "?session=" + self.session)
             try:
-                return parse_manual_rotation(html)
+                return parse(html)
             except NeedLogin:
                 self.session = None
-                raise PermissionError("logged in as {} but the Manual Rotation page was refused".format(self.user))
+                raise PermissionError("logged in as {} but the {} page was refused".format(self.user, title))
 
     def logout(self):
         if self.session is not None:
@@ -731,7 +777,7 @@ class MasCsvLog:
             blank(reading["spin_hz"]), blank(reading["signal_pct"]), reading["signal_note"],
             blank(reading["gain"]),
             "ERROR: " + reading["error"] if reading["error"] else reading["status"],
-        ] + [blank(reading[key]) for key in PRESSURE_KEYS])
+        ] + [blank(reading[key]) for key in PRESSURE_KEYS + SUPPLY_KEYS])
         self.handle.flush()
         return new_path
 
@@ -755,8 +801,15 @@ class MasPoller(threading.Thread):
         self.out_queue = out_queue
         self.stop_event = threading.Event()
         self.log = MasCsvLog(folder, name, cfg["ip"])
-        self.reader = (ManualRotationReader(cfg["host"], cfg["user"], cfg["password"], MAS_REQUEST_TIMEOUT_S)
+        service = bool(cfg.get("service_user"))
+        user, password = ((cfg["service_user"], cfg["service_password"]) if service
+                          else (cfg["user"], cfg["password"]))
+        self.reader = (ManualRotationReader(cfg["host"], user, password, MAS_REQUEST_TIMEOUT_S)
                        if cfg["read_pressures"] else None)
+        self.read_supply = service and self.reader is not None
+        self.supply = {}
+        self.supply_epoch = None
+        self.supply_error = "" if self.read_supply else "no service_user in the config file"
         self.pressures = {}
         self.pressure_epoch = None
         self.pressure_error = "" if self.reader else "pressure reading off in the config file"
@@ -767,13 +820,14 @@ class MasPoller(threading.Thread):
     def run(self):
         next_time = time.monotonic()
         next_pressure = next_time
+        next_supply = next_time
         previous_error = False
         last_error_logged = None
         try:
             while not self.stop_event.is_set():
                 reading = {"epoch": time.time(), "spin_hz": None, "signal_pct": None,
                            "signal_note": "", "gain": None, "status": "", "error": "", "status_error": False}
-                reading.update((key, None) for key in PRESSURE_KEYS)
+                reading.update((key, None) for key in PRESSURE_KEYS + SUPPLY_KEYS)
                 try:
                     reading.update(read_mas_controller(self.host, MAS_REQUEST_TIMEOUT_S))
                 except Exception as error:  # network, HTTP, or parse error
@@ -791,6 +845,18 @@ class MasPoller(threading.Thread):
                         and reading["epoch"] - self.pressure_epoch <= PRESSURE_STALE_AFTER_S):
                     reading.update(self.pressures)
                 reading["pressure_error"] = self.pressure_error
+                if not reading["error"] and self.read_supply and time.monotonic() >= next_supply:
+                    next_supply = time.monotonic() + MAS_SUPPLY_EVERY_S
+                    try:
+                        self.supply = self.reader.read_supply()
+                        self.supply_epoch = time.time()
+                        self.supply_error = ""
+                    except Exception as error:
+                        self.supply_error = "{}: {}".format(type(error).__name__, error)
+                if (not reading["error"] and self.supply_epoch is not None
+                        and reading["epoch"] - self.supply_epoch <= SUPPLY_STALE_AFTER_S):
+                    reading.update(self.supply)
+                reading["supply_error"] = self.supply_error if self.read_supply else ""
                 if self.stop_event.is_set():
                     break
 
@@ -2965,6 +3031,10 @@ class MasPanel:
         self.spin_label = tk.Label(box, text="---", width=10, anchor="e", bg="white", fg=self.color,
                                    font=(UI_FONT, 33, "bold"))
         self.spin_label.pack()
+        # Spin-rate RMSD about the mean over each window in RMSD_WINDOWS_S, in one short line
+        self.rmsd_label = tk.Label(box, text="RMSD ---", anchor="e", bg="white", fg=MUTED,
+                                   font=(UI_FONT, 11), width=1)
+        self.rmsd_label.pack(fill="x")
         self.fault_label = tk.Label(box, text="", anchor="e", bg="white", fg=ERROR_RED,
                                     font=(UI_FONT, 11, "bold"), width=1)
         self.fault_label.pack(fill="x")
@@ -2986,20 +3056,18 @@ class MasPanel:
             self.pressure_labels[key] = value
         for column in (0, 1):
             pressures.columnconfigure(column, uniform="pressure", minsize=120)
-
-        stats = tk.Frame(readout, padx=8, bg=PANEL_BG)
-        stats.pack(side="left", fill="y")
-        tk.Label(stats, text="Spin-rate RMSD", font=(UI_FONT, 10), bg=PANEL_BG).grid(row=0, column=0, columnspan=2, sticky="w")
-        self.rmsd_labels = []
-        for row, window in enumerate(RMSD_WINDOWS_S, start=1):
-            title = "{} s".format(window) if window < 60 else "{:g} min".format(window / 60)
-            tk.Label(stats, text=title, font=(UI_FONT, 11), bg=PANEL_BG, width=5, anchor="w").grid(
-                row=2 * row - 1, column=0, sticky="w")
-            value = tk.Label(stats, text="---", width=8, anchor="e", font=(UI_FONT, 14, "bold"), bg=PANEL_BG)
-            value.grid(row=2 * row - 1, column=1, sticky="e")
-            detail = tk.Label(stats, text="", font=(UI_FONT, 8), fg=MUTED, bg=PANEL_BG, width=27, anchor="e")
-            detail.grid(row=2 * row, column=0, columnspan=2, sticky="e")
-            self.rmsd_labels.append((window, value, detail))
+        # Gas supply: main and tank pressure (Service > Diagnosis Informations; needs service_user)
+        supply = tk.Frame(readout, relief="groove", borderwidth=2, padx=8, bg="white")
+        supply.pack(side="left", fill="y", padx=(6, 0))
+        for row, key, title, title_font, value_font in (
+                (0, "main_mbar", "Main (mbar)", (UI_FONT, 10), (UI_FONT, 22, "bold")),
+                (2, "tank_mbar", "Tank (mbar)", (UI_FONT, 9), (UI_FONT, 12, "bold"))):
+            tk.Label(supply, text=title, font=title_font, fg=INK if row == 0 else MUTED, bg="white",
+                     anchor="e").grid(row=row, column=0, sticky="ew", pady=(2 if row else 0, 0))
+            value = tk.Label(supply, text="---", width=6, anchor="e", bg="white", fg=INK, font=value_font)
+            value.grid(row=row + 1, column=0, sticky="ew")
+            self.pressure_labels[key] = value
+        supply.columnconfigure(0, minsize=100)
 
         self.status_label = tk.Label(self.frame, text="Waiting for the first reading ...", anchor="w",
                                      font=(UI_FONT, 10), padx=8, bg=PANEL_BG, width=1)
@@ -3109,16 +3177,20 @@ class MasPanel:
         else:
             frame = "---"
         self.pressure_labels["frame_cooling"].configure(text=frame)
+        for key in SUPPLY_KEYS:
+            value = current.get(key)
+            low = key == "main_mbar" and value is not None and value < MAIN_PRESSURE_MIN_MBAR
+            self.pressure_labels[key].configure(text="---" if value is None else "{:.0f}".format(value),
+                                                fg=ERROR_RED if low else INK)
         pressure_error = (latest or {}).get("pressure_error", "") if fresh else ""
+        supply_error = (latest or {}).get("supply_error", "") if fresh else ""
 
-        for window, value_label, detail_label in self.rmsd_labels:
+        parts = []
+        for window in RMSD_WINDOWS_S:
             rmsd, n, mean = rmsd_about_mean(self.data, now, window)
-            if rmsd is None:
-                value_label.configure(text="---")
-                detail_label.configure(text="n = {} (need {})".format(n, RMSD_MIN_POINTS))
-            else:
-                value_label.configure(text="{:.1f} Hz".format(rmsd))
-                detail_label.configure(text="n = {},  mean {:,.1f} Hz".format(n, mean))
+            title = "{} s".format(window) if window < 60 else "{:g} min".format(window / 60)
+            parts.append("{} {}".format(title, "---" if rmsd is None else "{:.1f}".format(rmsd)))
+        self.rmsd_label.configure(text="RMSD  " + "  \u00b7  ".join(parts) + " Hz")
 
         if self.log_error:
             self.status_label.configure(text="MAS LOG FILE WRITE FAILED: " + self.log_error, fg=ERROR_RED)
@@ -3133,6 +3205,16 @@ class MasPanel:
         if pressure_error:
             self.status_label.configure(fg=ERROR_RED, text="{}  Pressures unavailable: {}".format(
                 stamp, pressure_error[:110]))
+            return
+        if supply_error:
+            self.status_label.configure(fg=ERROR_RED, text="{}  Main/tank pressure unavailable: {}".format(
+                stamp, supply_error[:100]))
+            return
+        main = latest.get("main_mbar")
+        if main is not None and main < MAIN_PRESSURE_MIN_MBAR:
+            self.status_label.configure(fg=ERROR_RED, text="{}  Main (supply) pressure {:.0f} mbar is below {} mbar:"
+                                        " the MAS3 stops below this. Check the wall air supply.".format(
+                                            stamp, main, MAIN_PRESSURE_MIN_MBAR))
             return
         parts = ["{}  {}".format(stamp, latest["status"] or "(no status text)")]
         if latest["signal_pct"] is not None:

@@ -179,6 +179,7 @@ def mas_source(base, name, color):
     groups = [
         Group("hz", "Spin rate (Hz)", 1.0, floor=0, min_pad=2, short="Hz"),
         Group("mbar", "Pressure (mbar)", 1.0, min_pad=5, short="mbar"),
+        Group("supply", "Supply (mbar)", 0.7, min_pad=50, short="mbar"),
         Group("signal", "Signal (%)", 0.55, floor=0, min_pad=1, short="%"),
         Group("gain", "Gain", 0.55, min_pad=1),
         Group("fc", "Frame cool.", 0.4, ticks=ON_OFF, short="frame"),
@@ -189,6 +190,8 @@ def mas_source(base, name, color):
         Var("drive_mbar", "Drive", "mbar", DRIVE, default=True),
         Var("bearing_sense_mbar", "Bearing sense", "mbar", BEARING_LIGHT, DASHED),
         Var("frame_cooling_set_mbar", "Frame cooling (set)", "mbar", GREY, DOTTED, width=1.4),
+        Var("main_mbar", "Main (supply)", "supply", OLIVE, width=1.3, default=True),
+        Var("tank_mbar", "Tank", "supply", GREY, DASHED),
         Var("signal_level_pct", "Signal level", "signal", GREY),
         Var("gain", "Gain", "gain", OLIVE),
         Var("frame_cooling", "Frame cooling on/off", "fc", GREY, step=True),

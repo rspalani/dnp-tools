@@ -163,8 +163,15 @@ again with `dnp_monitor`.
 missing, the monitor writes one with the placeholder addresses. Sections:
 
 - `[MAS3-...]`, one per controller, in display order: `ip`, `user`, `password`
-  (used only to read the pressures), `read_pressures`. The section name is also
-  the log-folder name, so renaming it starts a new history.
+  (used only to read the pressures), `read_pressures`, and optionally
+  `service_user`, `service_password`. With the Service login set, it is used
+  instead of `user`/`password`, and the main (gas supply) and tank pressures
+  are read every 10 s from Service > Diagnosis Informations (the Administrator
+  login cannot open that page). They are logged as `main_mbar` and `tank_mbar`,
+  shown as Main / Tank in the panel (Main red below 4000 mbar, where the MAS3
+  makes a safety stop) and plotted in the log viewer under Supply. Left empty,
+  Main and Tank show `---`. The section name is also the log-folder name, so
+  renaming it starts a new history.
 - `[LakeShore336]`: `host`, `port` (7777 for the Ethernet interface).
 - `[AMI1700]`: `ip`, `poll_seconds` (10 to 3600; 60 is plenty), `enabled`.
   The AMI gets its address by DHCP; if it changes, read the new one on the
@@ -280,6 +287,7 @@ on the same screen brings the open window to the front; on another screen
 - **MAS3 is read-only**: the spin rate comes from `/DeviceStatus.html`, the
   pressures from reading the Manual Rotation page with a login session. The
   program only submits the login and logout forms, never a Manual Rotation form.
+  With `service_user` set it also reads (GET only) the Diagnosis Informations page.
   (If you open that page in a browser yourself: Bruker binds W/S/A/D keys there
   to pressure changes.)
 - In manual spinning, Bruker's "Rotation state" reads Error or Pending even when

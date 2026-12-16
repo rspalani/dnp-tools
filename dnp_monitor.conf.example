@@ -10,18 +10,27 @@
 #   user, password  login used only to READ the pressures from the Manual
 #                   Rotation page (nothing is ever submitted to that page)
 #   read_pressures  yes/no; "no" skips the login and shows spin rate only
+#   service_user, service_password
+#                   optional Service login. When set, it is used instead of
+#                   user/password, and the main (gas supply) and tank pressures
+#                   are also read from Service > Diagnosis Informations, which
+#                   the Administrator login cannot open. Pages are only read.
 
 [MAS3-test-stand]
 ip = 192.0.2.10
 user = Administrator
 password = admin
 read_pressures = yes
+service_user =
+service_password =
 
 [MAS3-above-console]
 ip = 192.0.2.20
 user = Administrator
 password = admin
 read_pressures = yes
+service_user =
+service_password =
 
 [LakeShore336]
 # hold_minutes: how long "Hold view" under the plots keeps unticked traces
