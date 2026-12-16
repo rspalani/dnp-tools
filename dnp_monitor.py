@@ -3031,6 +3031,10 @@ class MasPanel:
         self.spin_label = tk.Label(box, text="---", width=10, anchor="e", bg="white", fg=self.color,
                                    font=(UI_FONT, 33, "bold"))
         self.spin_label.pack()
+        # Spin-rate RMSD about the mean over each window in RMSD_WINDOWS_S, in one short line
+        self.rmsd_label = tk.Label(box, text="RMSD ---", anchor="e", bg="white", fg=MUTED,
+                                   font=(UI_FONT, 11), width=1)
+        self.rmsd_label.pack(fill="x")
         self.fault_label = tk.Label(box, text="", anchor="e", bg="white", fg=ERROR_RED,
                                     font=(UI_FONT, 11, "bold"), width=1)
         self.fault_label.pack(fill="x")
@@ -3064,20 +3068,6 @@ class MasPanel:
             value.grid(row=row + 1, column=0, sticky="ew")
             self.pressure_labels[key] = value
         supply.columnconfigure(0, minsize=100)
-
-        stats = tk.Frame(readout, padx=8, bg=PANEL_BG)
-        stats.pack(side="left", fill="y")
-        tk.Label(stats, text="Spin-rate RMSD", font=(UI_FONT, 10), bg=PANEL_BG).grid(row=0, column=0, columnspan=2, sticky="w")
-        self.rmsd_labels = []
-        for row, window in enumerate(RMSD_WINDOWS_S, start=1):
-            title = "{} s".format(window) if window < 60 else "{:g} min".format(window / 60)
-            tk.Label(stats, text=title, font=(UI_FONT, 11), bg=PANEL_BG, width=5, anchor="w").grid(
-                row=2 * row - 1, column=0, sticky="w")
-            value = tk.Label(stats, text="---", width=8, anchor="e", font=(UI_FONT, 14, "bold"), bg=PANEL_BG)
-            value.grid(row=2 * row - 1, column=1, sticky="e")
-            detail = tk.Label(stats, text="", font=(UI_FONT, 8), fg=MUTED, bg=PANEL_BG, width=27, anchor="e")
-            detail.grid(row=2 * row, column=0, columnspan=2, sticky="e")
-            self.rmsd_labels.append((window, value, detail))
 
         self.status_label = tk.Label(self.frame, text="Waiting for the first reading ...", anchor="w",
                                      font=(UI_FONT, 10), padx=8, bg=PANEL_BG, width=1)
@@ -3195,14 +3185,12 @@ class MasPanel:
         pressure_error = (latest or {}).get("pressure_error", "") if fresh else ""
         supply_error = (latest or {}).get("supply_error", "") if fresh else ""
 
-        for window, value_label, detail_label in self.rmsd_labels:
+        parts = []
+        for window in RMSD_WINDOWS_S:
             rmsd, n, mean = rmsd_about_mean(self.data, now, window)
-            if rmsd is None:
-                value_label.configure(text="---")
-                detail_label.configure(text="n = {} (need {})".format(n, RMSD_MIN_POINTS))
-            else:
-                value_label.configure(text="{:.1f} Hz".format(rmsd))
-                detail_label.configure(text="n = {},  mean {:,.1f} Hz".format(n, mean))
+            title = "{} s".format(window) if window < 60 else "{:g} min".format(window / 60)
+            parts.append("{} {}".format(title, "---" if rmsd is None else "{:.1f}".format(rmsd)))
+        self.rmsd_label.configure(text="RMSD  " + "  \u00b7  ".join(parts) + " Hz")
 
         if self.log_error:
             self.status_label.configure(text="MAS LOG FILE WRITE FAILED: " + self.log_error, fg=ERROR_RED)
