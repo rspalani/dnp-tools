@@ -32,6 +32,7 @@ import glob
 import io
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -293,10 +294,80 @@ def print_list(runs):
 
 
 # ---------------------------------------------------------------------------- window
+# ---------------------------------------------------------------------------- one window per screen
+# The same guard as dnp_logviewer.py: an abstract Unix socket per program, user and X display
+# (the kernel frees it when the program ends, so a crash leaves nothing behind).
+INSTANCE_NAME = "runs"
+
+
+def instance_address(name):
+    display = os.environ.get("DISPLAY", "")
+    display = display[:-2] if display.endswith(".0") else display
+    return "\0dnp_{}:{}:{}".format(name, os.getuid(), display)
+
+
+def claim_instance(name):
+    """A listening socket if no copy of <name> is open on this screen, None if one is,
+    False where no check is possible (not Linux)."""
+    if not sys.platform.startswith("linux") or not hasattr(socket, "AF_UNIX"):
+        return False
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        server.bind(instance_address(name))
+    except OSError:
+        server.close()
+        return None
+    server.listen(4)
+    server.setblocking(False)
+    return server
+
+
+def raise_running_copy(name, timeout=15.0):
+    """Ask the copy open on this screen to come to the front; True if it answered."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(timeout)
+            client.connect(instance_address(name))
+            client.sendall(b"raise\n")
+            return client.recv(16).startswith(b"ok")
+    except OSError:
+        return False
+
+
+def serve_instance(server, on_raise):
+    """Answer pending 'raise' requests (called from the Tk loop; never blocks for long)."""
+    if not server:
+        return
+    while True:
+        try:
+            conn, _ = server.accept()
+        except OSError:              # nobody waiting
+            return
+        try:
+            conn.settimeout(1.0)
+            if conn.recv(16).startswith(b"raise"):
+                on_raise()
+                conn.sendall(b"ok\n")
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+
 def run_window(args, known):
     import tkinter as tk
     from tkinter import ttk, messagebox
     import tkinter.font as tkfont
+
+    instance = False
+    if not args.screenshot:
+        instance = claim_instance(INSTANCE_NAME)
+        if instance is None:
+            if raise_running_copy(INSTANCE_NAME):
+                print("DNP runs is already open on this screen: brought it to the front.", file=sys.stderr)
+                return
+            print("Another DNP runs window holds this screen but did not answer; opening a new one.",
+                  file=sys.stderr)
 
     root = tk.Tk()
     root.title("DNP runs")
@@ -735,6 +806,24 @@ def run_window(args, known):
             else:
                 root.destroy()
         root.after(1500, shots)
+
+    def bring_to_front():
+        try:
+            root.deiconify()
+            root.lift()
+            root.attributes("-topmost", True)
+            root.after(400, lambda: root.attributes("-topmost", False))
+            root.focus_force()
+        except tk.TclError:
+            pass
+        reload(force=True)              # a run may have started since
+
+    def answer_raise():
+        serve_instance(instance, bring_to_front)
+        root.after(500, answer_raise)
+
+    if instance:
+        root.after(500, answer_raise)
     root.mainloop()
 
 
