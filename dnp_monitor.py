@@ -3967,7 +3967,7 @@ class AwgPanel:
             if status.get("mode") == "cw":
                 freq, amp = awg_number(status.get("freq_ghz")), awg_number(status.get("amp_v"))
                 if freq is not None:
-                    self.fields["freq"].set_val("{:.4f}".format(freq))
+                    self.fields["freq"].set_val("{:.3f}".format(freq))
                 if amp is not None:
                     self.fields["amp"].set_val("{:g}".format(amp))
             self.message("Control on · CW on and STOP send at once" if not self.run()
@@ -4038,7 +4038,7 @@ class AwgPanel:
             limit = min(self.cfg["max_amp_v"], AWG_HARD_MAX_V, awg_number(status.get("amp_max_v")) or AWG_HARD_MAX_V)
             if not 0 < amp <= limit + 1e-9:
                 raise ValueError("Drive must be above 0 and at most {:g} V".format(limit))
-            self.submit("cw {:.4f} {:.3f}".format(freq, amp))
+            self.submit("cw {:.3f} {:.3f}".format(freq, amp))
         except ValueError as exc:
             self.message(str(exc), error=True)
 
