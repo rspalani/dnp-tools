@@ -3636,9 +3636,9 @@ def awg_describe(status, cal):
         parts = [mode.upper()]
         freqs = status.get("freq_ghz")
         if isinstance(freqs, list) and len(freqs) > 1:
-            parts.append(" / ".join("{:.4f}".format(f) for f in freqs) + " GHz")
+            parts.append(" / ".join("{:.3f}".format(f) for f in freqs) + " GHz")
         elif awg_number(freqs) is not None:
-            parts.append("{:.4f} GHz".format(awg_number(freqs)))
+            parts.append("{:.3f} GHz".format(awg_number(freqs)))
         amp = awg_number(status.get("amp_v"))
         if amp is not None:
             power = awg_power_mw(cal, amp)
