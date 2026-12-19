@@ -6,35 +6,34 @@ several frequencies, reading the Ophir Vega power meter off a webcam picture on 
 
 A stopgap until the Vega is read over its RS232 port. The webcam page (mipcm.com) must be
 open in a browser on this computer, with the Vega display visible and not covered by other
-windows while the scan runs. The script takes a screenshot of two fixed screen boxes, one
-around the Vega's number and one around its unit (the Vega autoranges: nW, uW, mW, W),
-reads both with tesseract (OCR) and converts to mW. Every crop is saved next to its value,
-so any reading can be checked by eye.
+windows while the scan runs. The script takes a screenshot of one fixed screen box around
+the Vega's number and unit (the Vega autoranges between uW and mW), reads it and converts
+to mW. Every crop is saved next to its value, so any reading can be checked by eye.
 
 Before a scan: TURN OFF THE ROOM LIGHTS. A reflection of the ceiling lights on the Vega
 display turned a 3 into a 2 in a test; with the lights off the camera switches to its
 grey night picture, which reads well. Show the video large (full screen if possible).
-/opt/dnptools/powercal_sample.png shows a good picture with the two boxes drawn as 'pick'
-wants them: the number box tight around the digits, the unit box around the unit only
-(not the range text under it).
+/opt/dnptools/powercal_sample.png shows a good picture with the box drawn as 'pick' wants
+it: around the number and the unit, with room on the left for a longer number (the number
+grows and the unit moves as the range changes), above the range text under the unit.
 
 Run it in a terminal on bruk800wb (plain python3, not TopSpin), as nmrsu:
 
     python3 /opt/dnptools/awg_powercal.py pick
-        Takes a screenshot and opens it twice: first drag a box around the NUMBER on the
-        Vega display and close the window, then a box around the UNIT (mW, uW ...) and
-        close the window. The boxes are saved in ~/.awg_powercal.json and used until they
-        are picked again (pick again after moving or resizing the browser window).
+        Takes a screenshot and opens it: drag one box around the Vega's number and unit,
+        close the window. The box is saved in ~/.awg_powercal.json and used until it is
+        picked again (pick again after moving or resizing the browser window).
 
     python3 /opt/dnptools/awg_powercal.py test
-        Reads the meter once from the saved boxes and prints the value; the crops are saved
-        in /tmp/awg_powercal_test_*.png. Sends nothing to the AWG.
+        Reads the meter once from the saved box and prints the value; the crop is saved in
+        /tmp/awg_powercal_test.png. Sends nothing to the AWG.
 
     python3 /opt/dnptools/awg_powercal.py scan [FREQ_FILE] [options]
         For each frequency in FREQ_FILE (default /opt/dnptools/powercal_freqs.txt):
         'stop', read the zero, then 'cw <freq> <V>' for each drive voltage in turn, reading
         the meter after each, then 'stop' and a second zero. 'stop' is sent at the end and
-        on Ctrl-C. Refuses to start while a DNP run is in progress.
+        on Ctrl-C. Refuses to start while a DNP run is in progress, or if the meter can't
+        be read from the box.
         Options:
           --mv 100,150,...    drive voltages in mV (default: those of awg_power_cal.txt)
           --settle 5          s to wait after each AWG command before the first reading
@@ -57,10 +56,13 @@ the mean of that pair. A point whose readings never agree is kept but marked 'un
 a reading whose number or unit cannot be read is not used, and a point with no usable
 reading is marked 'unreadable'. A point lower than the one at the previous voltage is
 marked in the 'check' column (a misread digit, e.g. 5 read as 3); look at its crop.
-The decimal point is placed from where the small dot sits between the digits (tesseract
-tends to drop it); the unit (nW, uW, mW) from the shape of its first letter, checked against
-tesseract. Both need the display reasonably large on screen: make the video bigger (full
-screen) if 'test' reads it wrong.
+How the box is read: the digits are the tallest dark shapes; tesseract reads them, and where
+a digit's shape clearly matches a font digit (the Vega's 1 is often read as 4 by tesseract)
+that match decides. The decimal point is placed from where the small dot sits between the
+digits (tesseract tends to drop it). The unit is what lies right of the digits: if part of it
+hangs below the digits' baseline it is uW (the tail of the micro sign), else mW. A shape
+cut by the box edge makes the reading unreadable rather than wrong. Make the video bigger
+(full screen) if 'test' reads it wrong.
 The zero is read with the source stopped before and after each frequency; the net value is
 the reading minus the zero interpolated in time between the two.
 """
@@ -69,6 +71,7 @@ from __future__ import print_function
 import csv
 import datetime
 import json
+import math
 import os
 import re
 import shutil
@@ -134,23 +137,20 @@ def grab_screen():
 
 
 def load_region():
-    """{'number': (x, y, w, h), 'unit': (x, y, w, h)}"""
+    """(x, y, w, h) of the box around the Vega's number and unit."""
     try:
         with open(REGION_PATH) as fh:
-            r = json.load(fh)
-        return dict((k, tuple(int(r[k][c]) for c in "xywh")) for k in ("number", "unit"))
+            r = json.load(fh)["display"]
+        return tuple(int(r[c]) for c in "xywh")
     except Exception:
-        sys.exit("No screen boxes saved yet: run  python3 %s pick  first." % sys.argv[0])
+        sys.exit("No screen box saved yet (or one from the older two-box version): run  "
+                 "python3 %s pick  first." % sys.argv[0])
 
 
 def grab_region(region):
-    """(number crop, unit crop) from one screenshot."""
-    img = grab_screen()
-    out = []
-    for k in ("number", "unit"):
-        x, y, w, h = region[k]
-        out.append(img.crop((x, y, x + w, y + h)))
-    return out
+    """The box's crop from a fresh screenshot."""
+    x, y, w, h = region
+    return grab_screen().crop((x, y, x + w, y + h))
 
 
 def prepare_for_ocr(crop):
@@ -186,6 +186,71 @@ def otsu(hist):
         if between > best:
             best, thr = between, t
     return thr
+
+
+DIGIT_TEMPLATES = [   # (digit, width/height, 16x24 bitmap as hex), from Liberation Sans, FreeSans, DejaVu Sans
+    ("0", 0.694, "07e01ff83e78381c700e700e700ee006e007e007e007e007e007e007e007e007e00e700e700e701c381c1e781ff007e0"),
+    ("1", 0.627, "03c00fc01fc07fc071c061c001c001c001c001c001c001c001c001c001c001c001c001c001c001c001c0ffffffffffff"),
+    ("2", 0.655, "07f01ff83ffc781ef00ef00f000f000e000e001e001c0038007001e003c007800f001e003c0078007000ffffffffffff"),
+    ("3", 0.682, "07e01ff83e7c781e700e700e000e000e000e001c03f803f003f8003c000e000f00072007e007700f781e3ffe1ff807f0"),
+    ("4", 0.747, "0038007800f800f801f801b803b8073806380e380c381c383838303870386038ffffffffffff00380038003800380038"),
+    ("5", 0.690, "3ffe3ffe7ffc70007000700070007000700077f07ffc7c3e700e000f0007000700070007600ff00e781e3efc1ff80fe0"),
+    ("6", 0.659, "07f00ff81f7c3c1e380e70007000e000e080e7f8effcf81ef00ef00fe007e007e0077007700f700e381e3e7c0ff807e0"),
+    ("7", 0.663, "ffffffffffff000e000e001c003800380070007000e000e001c001c00380038003800700070007000700070007000f00"),
+    ("8", 0.671, "0fe01ff83c3c701e700e700e700e700e700e381c1ff80ff03e7c781e700ee007e007e007e007f00f700e7c3c1ff80ff0"),
+    ("9", 0.671, "07e01ff03e78781c701ef00ee00ee00ee00fe00ff00f700f781f3fff1fe70787000e000e000e701c783c3ef81ff00fc0"),
+    ("0", 0.636, "07e00ff81ffc3c3c781e700e700ef00fe007e007e007e007e007e007e007e007e007700e700e781e381c3efc1ff807e0"),
+    ("1", 0.353, "000f001f003f00ff7fffffffffff003f003f003f003f003f003f003f003f003f003f003f003f003f003f003f003f003f"),
+    ("2", 0.682, "07e01ff83ffc3c1e780e700f700770070007000f000e003c007801f007e00f801e003c0078007000f000ffffffffffff"),
+    ("3", 0.659, "07e01ff83ffc381e700e700e700e000e000e003c01f803f801fc000e000f00070007e007f007700e781e3ffc1ff807e0"),
+    ("4", 0.706, "00300070007000f001f001f003b0073006300e301c30183038307030e030e078ffffffff007800300030003000300030"),
+    ("5", 0.659, "3ffe3ffe3ffc3800380030003000700077f07ff87c7c701e000e000f0007000700070007e00ff00e781c3ffc1ff80fe0"),
+    ("6", 0.648, "03e00ff81ffc3c1e380e700e70007000e000e7f0eff8ff7cf81ef00ff007e007e007e007700f700e381e3ffc1ff807e0"),
+    ("7", 0.682, "ffffffffffff000e000c001c003800300070006000e000c001c00180038003800700070007000e000e000e000e001c00"),
+    ("8", 0.659, "07e01ff83ffc381c700e700e700e700e381c3e7c1ff81ff83c3c781ef00fe007e007e007e007700e781e3ffc1ff807e0"),
+    ("9", 0.659, "07e01ff83ffc783c701ef00ee00ee007e00fe00ff00f781f3eff1ff70fc7000e000e000e700e701c783c3ff81ff00fc0"),
+    ("0", 0.681, "07e00ff01e78381c381e700e700e700ff007e007e007e007e007e007e007f007700f700e700e781e381c1e780ff007e0"),
+    ("1", 0.609, "1fc0ffc0ffc003c003c003c003c003c003c003c003c003c003c003c003c003c003c003c003c003c003c003e07fff7fff"),
+    ("2", 0.640, "0fe07ff8fcfce01e000e000f000f000f000f000e001e003c007800f001e003c007800f001e003c007800f800ffffffff"),
+    ("3", 0.637, "1fe07ff8787c401e000e000e000e000e001e007c0ff00ff8003c001e000f000700070007000f000e801ef8fcfff83fe0"),
+    ("4", 0.747, "007800f800f801f803b80338073806380e380c381c38383830387038e038e038ffffffff003800380038003800380038"),
+    ("5", 0.640, "7ffc7ffc7800700070007000700070007fe07ff8707c001e000e000f000f00070007000f000f001ec03ef8fcfff83fe0"),
+    ("6", 0.670, "03f807fc1f1c1c003800700070007000e3f0eff8fe3cf81ef80ef00ff007f007f0077007700f780e381e1e7c0ff807e0"),
+    ("7", 0.667, "ffffffff001e001e001e001c003c003800380078007000f000e000e001e001c003c003c003800780070007000f000e00"),
+    ("8", 0.670, "0fe01ff83e7c781e700e700e700e700e701e3c3c1ff80ff03e7c781ef00ee00fe007e007e00ff00e781e7e7c1ff80ff0"),
+    ("9", 0.670, "07e01ff03e78781c700ef00ee00ee00fe00fe00ff00f700f781f3c7f1ff70fc7000f000e000e001c003c38f83ff01fc0"),
+]
+
+
+TW, TH = 16, 24
+_TEMPLATES = []
+
+
+def _templates():
+    if not _TEMPLATES:
+        for d, ar, hx in DIGIT_TEMPLATES:
+            bits = bin(int(hx, 16))[2:].zfill(TW * TH)
+            _TEMPLATES.append((d, ar, [int(c) for c in bits]))
+    return _TEMPLATES
+
+
+def classify_digit(bw, blob):
+    """(best digit, margin to the next-best digit) by comparing the blob, scaled to 16x24,
+    with digits of three plain sans fonts (close to the Vega's), plus its width/height."""
+    from PIL import Image
+    c = bw.crop((blob[0], blob[1], blob[2], blob[3]))
+    ar = c.width / float(c.height)
+    v = [1 if p < 128 else 0 for p in c.resize((TW, TH), Image.BILINEAR).getdata()]
+    best = {}
+    for d, tar, t in _templates():
+        dist = sum(a != b for a, b in zip(v, t)) / float(TW * TH) + 0.25 * abs(math.log(ar / tar))
+        if dist < best.get(d, 9):
+            best[d] = dist
+    r = sorted((dist, d) for d, dist in best.items())
+    return r[0][1], r[1][0] - r[0][0]
+
+
+TEMPLATE_SURE = 0.1        # margin above which the template match overrides tesseract
 
 
 NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
@@ -282,57 +347,67 @@ def decimal_position(bw):
     return None, len(tall)
 
 
-def unit_from_shape(bw):
-    """'mW', 'nW' or 'uW' (None if unsure) from the blobs of the unit crop: the W is the last tall blob;
-    a micro sign hangs below the W's baseline, an m is wider than tall, an n is not."""
-    blobs = sorted([b for b in components(bw) if b[4] >= 4], key=lambda b: b[0])
+def baseline(tall):
+    """(mean x, mean bottom, slope) of the least-squares line through the digits' bottoms."""
+    xs = [0.5 * (t[0] + t[2]) for t in tall]
+    ys = [t[3] for t in tall]
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    sxx = sum((x - mx) ** 2 for x in xs)
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx if sxx else 0.0
+    return mx, my, slope
+
+
+def read_display(crop):
+    """Read number and unit from ONE box around both (the number's width and the unit's
+    position change with the value). Returns (value in mW or None, number, unit, how).
+    The digits are the tall blobs (blobs touching the box edge, such as the display's
+    frame, are ignored); tesseract reads the number from just their span. The unit is
+    whatever lies right of the last digit and rises above the digits' baseline (the small
+    range text under it does not); at webcam resolution its letters break into pieces, so
+    it is not segmented: if any of it hangs below the baseline it is uW (the micro sign's
+    tail), else mW. (The source is never in the nW or W ranges.)"""
+    bw = prepare_for_ocr(crop)
+    W, H = bw.size
+    m = 22                                          # prepare_for_ocr adds a 20 px border
+    allb = [b for b in components(bw) if b[4] >= 4]
+    inside = lambda b: b[0] > m and b[1] > m and b[2] < W - m and b[3] < H - m
+    blobs = [b for b in allb if inside(b)]
     if not blobs:
-        return None
+        return None, None, None, "nothing dark inside the box"
     hmax = max(b[3] - b[1] for b in blobs)
-    big = [b for b in blobs if (b[3] - b[1]) >= 0.4 * hmax]
-    wblob = max(big, key=lambda b: b[2])            # the rightmost: the W
-    wh = wblob[3] - wblob[1]
-    pre = [b for b in big if b[2] <= wblob[0] + 0.2 * wh and b is not wblob]
-    if not pre:
-        # a bare W is not expected (the source gives at most ~60 mW); more likely the
-        # prefix has merged with the W in a small crop
-        return None
-    pb = max(pre, key=lambda b: b[2])               # the glyph just before the W
-    if pb[3] - wblob[3] > 0.15 * wh:
-        return "uW"
-    pw, ph = pb[2] - pb[0], pb[3] - pb[1]
-    return "mW" if pw > 1.2 * ph else "nW"
-
-
-def ocr_unit(crop):
-    """('nW'|'uW'|'mW'|'W' or None, how it was read). Read from the glyph shapes, which
-    works on small crops where tesseract fails on the micro sign; tesseract is the check:
-    both must agree, otherwise the unit counts as unreadable."""
-    shape = unit_from_shape(prepare_for_ocr(crop))
-    t_unit, text = ocr_unit_tesseract(crop)
-    how = "shape %s, ocr '%s'" % (shape, text)
-    if shape and shape == t_unit:
-        return shape, how
-    return None, how                                # unsure: better unreadable than wrong
-
-
-def ocr_unit_tesseract(crop):
-    text = tesseract(crop)
-    t = text.replace("VV", "W").replace("w", "W")
-    i = t.rfind("W")
-    if i < 0:
-        return None, text
-    pre = t[:i]
-    if pre == "":
-        return None, text                           # see unit_from_shape
-    c = pre[-1]
-    if c == "m":
-        return "mW", text
-    if c == "n":
-        return "nW", text
-    if c in "upyµμ":
-        return "uW", text
-    return None, text
+    tall = sorted([b for b in blobs if (b[3] - b[1]) >= 0.6 * hmax], key=lambda b: b[0])
+    hd = sorted(t[3] - t[1] for t in tall)[len(tall) // 2]
+    # a digit-sized blob cut by the box edge: the box does not hold the whole number
+    for b in allb:
+        bh, bwid = b[3] - b[1], b[2] - b[0]
+        if not inside(b) and 0.3 * hd <= bh <= 1.3 * hd and 0.25 * hd <= bwid <= 1.2 * hd:
+            return None, None, None, "the box cuts through a digit or the unit: draw it larger"
+    if len(tall) > 1:
+        mx, my, slope = baseline(tall)
+    else:
+        mx, my, slope = 0.5 * (tall[0][0] + tall[0][2]), tall[0][3], 0.0
+    base = lambda x: my + slope * (x - mx)
+    x_end = max(t[2] for t in tall)
+    pad = 0.15 * hd
+    x0 = max(0, int((tall[0][0] - pad - 20) / OCR_SCALE))
+    x1 = min(crop.width, int((x_end + pad - 20) / OCR_SCALE) + 1)
+    y0 = max(0, int((min(t[1] for t in tall) - 2 * pad - 20) / OCR_SCALE))
+    y1 = min(crop.height, int((max(t[3] for t in tall) + 2 * pad - 20) / OCR_SCALE) + 1)
+    num, ntext = ocr_number(crop.crop((x0, y0, x1, y1)))
+    unit_blobs = [b for b in blobs if b not in tall and b[0] >= x_end - 0.05 * hd
+                  and b[1] < base(0.5 * (b[0] + b[2])) - 0.15 * hd     # rises above baseline
+                  and (b[3] - b[1]) <= 0.9 * hd]
+    if not unit_blobs:
+        unit, why = None, "no unit right of the digits"
+    else:
+        below = max(b[3] - base(0.5 * (b[0] + b[2])) for b in unit_blobs)
+        unit = "uW" if below > 0.07 * hd else "mW"
+        why = "%d unit pieces, lowest %.2f digit heights below the baseline" % (
+            len(unit_blobs), below / hd)
+    how = "number '%s', unit %s (%s)" % (ntext, unit or "?", why)
+    if num is None or unit is None:
+        return None, num, unit, how
+    return num * UNIT_MW[unit], num, unit, how
 
 
 def ocr_number(crop):
@@ -340,8 +415,17 @@ def ocr_number(crop):
     text = tesseract(crop, "0123456789.-")
     # tesseract often drops a small decimal point: place it from the blob geometry instead
     digits = re.sub(r"[^0-9]", "", text)
-    pos, ndig = decimal_position(prepare_for_ocr(crop))
+    bwimg = prepare_for_ocr(crop)
+    pos, ndig = decimal_position(bwimg)
     if digits and len(digits) == ndig:
+        # tesseract mixes up some digits (a Vega 1 is often read as 4): where the shape
+        # match to font digits is clear, it decides
+        tall, _ = find_glyphs(bwimg)
+        fixed = []
+        for dch, blob in zip(digits, tall):
+            tdig, margin = classify_digit(bwimg, blob)
+            fixed.append(tdig if margin > TEMPLATE_SURE else dch)
+        digits = "".join(fixed)
         neg = text.startswith("-")
         text = ("-" if neg else "") + (digits if pos is None else digits[:pos] + "." + digits[pos:])
     elif digits:
@@ -424,15 +508,12 @@ def read_point(region, crop_base, log):
     prev = None
     for n in range(1, MAX_READS + 1):
         t = time.time()
-        num_crop, unit_crop = grab_region(region)
-        num_crop.save("%s_%d.png" % (crop_base, n))
-        unit_crop.save("%s_%d_unit.png" % (crop_base, n))
-        num, ntext = ocr_number(num_crop)
-        unit, utext = ocr_unit(unit_crop)
-        val = None if (num is None or unit is None) else num * UNIT_MW[unit]
+        crop = grab_region(region)
+        crop.save("%s_%d.png" % (crop_base, n))
+        val, num, unit, how = read_display(crop)
         shown = "%s %s" % ("?" if num is None else "%g" % num, unit or "?")
         reads.append((t, val, shown))
-        log("    read %d: %s  (ocr '%s' '%s')" % (n, shown, ntext, utext))
+        log("    read %d: %s  (%s)" % (n, shown, how))
         if val is not None and prev is not None and close(val, prev):
             return 0.5 * (val + prev), "ok", reads
         prev = val
@@ -569,40 +650,26 @@ def pick_box(img, title):
 
 def cmd_pick():
     print("Turn off the room lights (glare on the display causes misreads) and show the "
-          "video large.\nExample of the two boxes: %s" % SAMPLE_PATH)
+          "video large.\nExample of the box: %s" % SAMPLE_PATH)
     print("Taking a screenshot in 3 s: bring the webcam page to the front.")
     time.sleep(3)
     img = grab_screen()
-    boxes = {"number": pick_box(img, "1 of 2: drag a box around the Vega's NUMBER only"),
-             "unit": pick_box(img, "2 of 2: drag a box around the UNIT only (mW, uW ...)")}
-    n, u = boxes["number"], boxes["unit"]
-    if (n["x"] <= u["x"] and u["x"] + u["w"] <= n["x"] + n["w"]
-            and n["y"] <= u["y"] and u["y"] + u["h"] <= n["y"] + n["h"]):
-        sys.exit("The unit box lies inside the number box: the number box must hold the digits "
-                 "only (see %s). Nothing saved; run pick again." % SAMPLE_PATH)
-    if n["h"] > 3 * u["h"] or n["w"] > 8 * n["h"]:
-        print("Warning: the number box looks larger than the digits (%dx%d px); draw it "
-              "tight around the digits if 'test' below does not read them." % (n["w"], n["h"]))
+    box = pick_box(img, "Drag ONE box around the Vega's number AND its unit, with room for "
+                        "longer numbers on the left; not the range text under the unit")
     with open(REGION_PATH, "w") as fh:
-        json.dump(boxes, fh)
+        json.dump({"display": box}, fh)
     print("saved in %s" % REGION_PATH)
     cmd_test()
 
 
 def cmd_test():
     region = load_region()
-    num_crop, unit_crop = grab_region(region)
-    num_crop.save("/tmp/awg_powercal_test_number.png")
-    unit_crop.save("/tmp/awg_powercal_test_unit.png")
-    prepare_for_ocr(num_crop).save("/tmp/awg_powercal_test_number_ocr.png")
-    prepare_for_ocr(unit_crop).save("/tmp/awg_powercal_test_unit_ocr.png")
-    num, ntext = ocr_number(num_crop)
-    unit, utext = ocr_unit(unit_crop)
-    print("number: %s   (tesseract: '%s')" % ("unreadable" if num is None else "%g" % num, ntext))
-    print("unit:   %s   (tesseract: '%s')" % (unit or "unreadable", utext))
-    if num is not None and unit:
-        print("=> %.5g mW" % (num * UNIT_MW[unit]))
-    print("crops: /tmp/awg_powercal_test_*.png (the *_ocr.png files are what tesseract sees)")
+    crop = grab_region(region)
+    crop.save("/tmp/awg_powercal_test.png")
+    prepare_for_ocr(crop).save("/tmp/awg_powercal_test_ocr.png")
+    val, num, unit, how = read_display(crop)
+    print("read: %s   (%s)" % ("unreadable" if val is None else "%g %s = %.5g mW" % (num, unit, val), how))
+    print("crop: /tmp/awg_powercal_test.png (what the reader sees: /tmp/awg_powercal_test_ocr.png)")
 
 
 def cmd_scan(args):
@@ -646,13 +713,11 @@ def cmd_scan(args):
                   % (cap, ",".join(str(v) for v in above), cap))
             mv_list = [v for v in mv_list if v <= cap]
     region = load_region()
-    num_crop, unit_crop = grab_region(region)
-    num, ntext = ocr_number(num_crop)
-    unit, utext = ocr_unit(unit_crop)
-    if num is None or unit is None:
-        sys.exit("The meter cannot be read from the saved boxes (number: '%s', unit: %s); "
-                 "nothing sent. Run  python3 %s pick  again (boxes tight around the digits and "
-                 "the unit, see %s)." % (ntext, utext, sys.argv[0], SAMPLE_PATH))
+    val, num, unit, how = read_display(grab_region(region))
+    if val is None:
+        sys.exit("The meter cannot be read from the saved box (%s); nothing sent. Run  "
+                 "python3 %s pick  again (one box around number and unit, see %s)."
+                 % (how, sys.argv[0], SAMPLE_PATH))
     print("Meter reads %g %s now; starting." % (num, unit))
     act = run_in_progress()
     if act and not force:
