@@ -31,6 +31,8 @@ detail what each program does; this page covers installation and use.
 | `dnptools/dnp_core.py` | `/opt/dnptools/dnp_core.py` | Acquisition code (TopSpin/Jython), for profiles, build-ups, decays, power dependences, and chirp grids: plan, checks, confirmation dialog, AWG commands, records, run folder, viewer |
 | `dnptools/dnp_viewer.py` | `/opt/dnptools/dnp_viewer.py` | Viewer (Python 3): profile, build-up, decay, power dependence, or chirp map with fits, one record at a time, phase/baseline/window, exports |
 | `dnptools/awg_power_cal.txt` | `/opt/dnptools/awg_power_cal.txt` | Output power of the 527 GHz source against the AWG drive voltage (for power dependences) |
+| `dnptools/awg_powercal.py` | `/opt/dnptools/awg_powercal.py` | Measures that power curve at several frequencies by reading the Ophir Vega off the webcam page on screen (stopgap until the meter is read over RS232); run `python3 /opt/dnptools/awg_powercal.py` for help |
+| `dnptools/powercal_freqs.txt` | `/opt/dnptools/powercal_freqs.txt` | Frequencies for `awg_powercal.py scan` |
 | `dnptools/dnp_rephase_core.py` | `/opt/dnptools/dnp_rephase_core.py` | Post-run phasing of the TopSpin data with the viewer's phase |
 | `dnptools/awg_cmd.py` | `/opt/dnptools/awg_cmd.py` | Sends one command to the AWG control server (set its address; see below) |
 | `topspin/fs.py` | `/opt/topspin3.6.2/exp/stan/nmr/py/user/fs.py` | TopSpin command `fs <name>` (profile) |
@@ -85,10 +87,10 @@ index shows a run in progress (`--force` overrides). It then copies:
 
 | From the repository | To |
 |---|---|
-| `dnptools/dnp_core.py`, `dnp_viewer.py`, `dnp_rephase_core.py` | `/opt/dnptools/` |
+| `dnptools/dnp_core.py`, `dnp_viewer.py`, `dnp_rephase_core.py`, `awg_powercal.py` | `/opt/dnptools/` |
 | `topspin/*.py` | `/opt/topspin3.6.2/exp/stan/nmr/py/user/` |
 | `dnp_monitor.py`, `dnp_logviewer.py` (top folder) | `/opt/dnptools/dnp_monitor/` |
-| `dnptools/awg_cmd.py`, `awg_power_cal.txt` | `/opt/dnptools/`, only if not there yet |
+| `dnptools/awg_cmd.py`, `awg_power_cal.txt`, `powercal_freqs.txt` | `/opt/dnptools/`, only if not there yet |
 | `settings/*.py` | `/opt/nmrdata/dnp_settings/`, only if not there yet |
 | (on the spectrometer) `/opt/nmrdata/fs_settings/*.py` | `/opt/nmrdata/dnp_settings/` under the new names, only if not there yet |
 
