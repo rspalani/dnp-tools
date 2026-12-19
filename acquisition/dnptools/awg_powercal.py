@@ -82,9 +82,11 @@ OUT_ROOT        = "/opt/nmrdata/powercal"
 REGION_PATH     = os.path.expanduser("~/.awg_powercal.json")
 
 DEFAULT_MV      = [100, 150, 200, 250, 300, 350, 400, 420, 440, 450]
-MAX_MV          = 400                               # awg_dnp_server.m clamps 'cw' above 0.4 V
-                                                    # (dflt_amp, 527 setup): higher points
-                                                    # would silently be 400 mV
+MAX_MV          = 450                               # awg_dnp_server.m (527 setup) caps 'cw' at
+                                                    # 0.45 V from awg-dnp-server PR 4 (0.4 V
+                                                    # before); the cap in use is read from its
+                                                    # status port before a scan (see awg_cap_mv)
+STATUS_PORT     = 1235
 SETTLE_S        = 5.0
 READ_INTERVAL_S = 1.0
 MAX_READS       = 8
@@ -365,6 +367,32 @@ def awg(cmd, dry, log):
     return False
 
 
+def awg_cap_mv():
+    """The AWG server's drive ceiling in mV (amp_max_v on its status port), or None if the
+    status port does not answer. The host is the one in awg_cmd.py."""
+    import socket
+    try:
+        host = None
+        with open(AWG_CMD_PATH) as fh:
+            for line in fh:
+                m = re.match(r"\s*HOST\s*=\s*['\"]([^'\"]+)['\"]", line)
+                if m:
+                    host = m.group(1)
+        s = socket.create_connection((host, STATUS_PORT), 5)
+        s.settimeout(5)
+        s.sendall(b"status\n")
+        buf = b""
+        while b"\n" not in buf:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+        s.close()
+        return int(round(1000 * float(json.loads(buf.decode("utf-8").splitlines()[0])["amp_max_v"])))
+    except Exception:
+        return None
+
+
 def run_in_progress():
     try:
         if time.time() - os.path.getmtime(ACTIVE_PATH) > ACTIVE_STALE_S:
@@ -588,6 +616,17 @@ def cmd_scan(args):
     if too_high:
         sys.exit("drive voltages out of range (1-%d mV; the AWG server clamps above): %s"
                  % (MAX_MV, too_high))
+    if not dry:
+        cap = awg_cap_mv()
+        if cap is None:
+            cap = 400
+            print("The AWG status port did not answer; assuming the server caps at 400 mV.")
+        above = [v for v in mv_list if v > cap]
+        if above:
+            print("The AWG server caps 'cw' at %d mV, so %s mV would come out at %d mV: "
+                  "left out. (Update awg_dnp_server.m on the AWG PC to reach 450 mV.)"
+                  % (cap, ",".join(str(v) for v in above), cap))
+            mv_list = [v for v in mv_list if v <= cap]
     region = load_region()
     act = run_in_progress()
     if act and not force:
