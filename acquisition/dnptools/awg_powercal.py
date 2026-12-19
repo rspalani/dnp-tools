@@ -38,6 +38,8 @@ Run it in a terminal on bruk800wb (plain python3, not TopSpin), as nmrsu:
           --mv 100,150,...    drive voltages in mV (default: those of awg_power_cal.txt)
           --settle 10         s to wait after each AWG command before the first reading
           --out DIR           output folder (default /opt/nmrdata/powercal/<date-time>)
+          --awg-cap 450       the AWG server's drive limit in mV, if its status port does not
+                              answer (the DNP monitor holds it while it runs)
           --dry-run           print the AWG commands instead of sending them (still reads)
           --force             start even if a DNP run seems to be in progress
 
@@ -675,6 +677,7 @@ def cmd_test():
 def cmd_scan(args):
     freq_file, mv_list, settle, out_dir, dry, force = FREQ_FILE, None, SETTLE_S, None, False, False
     unit = "mW"
+    awg_cap = None
     i = 0
     while i < len(args):
         a = args[i]
@@ -685,6 +688,8 @@ def cmd_scan(args):
             settle = float(args[i + 1]); i += 1
         elif a == "--out":
             out_dir = args[i + 1]; i += 1
+        elif a == "--awg-cap":
+            awg_cap = int(args[i + 1]); i += 1
         elif a == "--dry-run":
             dry = True
         elif a == "--force":
@@ -702,10 +707,16 @@ def cmd_scan(args):
         sys.exit("drive voltages out of range (1-%d mV; the AWG server clamps above): %s"
                  % (MAX_MV, too_high))
     if not dry:
-        cap = awg_cap_mv()
+        cap = awg_cap if awg_cap else awg_cap_mv()
         if cap is None:
-            cap = 400
-            print("The AWG status port did not answer; assuming the server caps at 400 mV.")
+            # the status port takes one client at a time, and a running DNP monitor holds it
+            print("The AWG status port did not answer (the DNP monitor keeps it busy while it "
+                  "runs), so the server's drive limit is unknown.")
+            ans = ""
+            if sys.stdin.isatty():
+                ans = input("Is the AWG server the updated one that allows 450 mV? [y/N] ")
+            cap = MAX_MV if ans.strip().lower().startswith("y") else 400
+            print("Using a limit of %d mV." % cap)
         above = [v for v in mv_list if v > cap]
         if above:
             print("The AWG server caps 'cw' at %d mV, so %s mV would come out at %d mV: "
