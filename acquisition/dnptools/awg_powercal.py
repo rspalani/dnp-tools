@@ -299,13 +299,13 @@ def unit_from_shape(bw):
 def ocr_unit(crop):
     """('nW'|'uW'|'mW'|'W' or None, how it was read). Read from the glyph shapes, which
     works on small crops where tesseract fails on the micro sign; tesseract is the check:
-    if it reads a unit and the two differ, the unit counts as unreadable."""
+    both must agree, otherwise the unit counts as unreadable."""
     shape = unit_from_shape(prepare_for_ocr(crop))
     t_unit, text = ocr_unit_tesseract(crop)
     how = "shape %s, ocr '%s'" % (shape, text)
-    if shape and t_unit and shape != t_unit:
-        return None, how
-    return (shape or t_unit), how
+    if shape and shape == t_unit:
+        return shape, how
+    return None, how                                # unsure: better unreadable than wrong
 
 
 def ocr_unit_tesseract(crop):
