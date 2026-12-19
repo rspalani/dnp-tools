@@ -36,7 +36,7 @@ Run it in a terminal on bruk800wb (plain python3, not TopSpin), as nmrsu:
         be read from the box.
         Options:
           --mv 100,150,...    drive voltages in mV (default: those of awg_power_cal.txt)
-          --settle 5          s to wait after each AWG command before the first reading
+          --settle 10         s to wait after each AWG command before the first reading
           --out DIR           output folder (default /opt/nmrdata/powercal/<date-time>)
           --dry-run           print the AWG commands instead of sending them (still reads)
           --force             start even if a DNP run seems to be in progress
@@ -50,11 +50,10 @@ Output folder:
     crops/              the screen crop behind every reading
     scan.log            what was sent and read, with times
 
-Reading a point: after 'cw' it waits --settle s, then reads every second until two readings
-in a row agree within 2 % (or 0.05 uW), at most 8 readings; the point is
-the mean of that pair. A point whose readings never agree is kept but marked 'unstable';
-a reading whose number or unit cannot be read is not used, and a point with no usable
-reading is marked 'unreadable'. A point lower than the one at the previous voltage is
+Reading a point: after 'cw' (or 'stop' for a zero) it waits --settle s (default 10), then
+takes 3 readings 1 s apart; the point is the median of the readable ones. It is 'ok' if at
+least 2 are readable and they agree within 2 % (or 0.05 uW), 'unstable' (kept, but left out
+of the cal tables) if they do not, 'unreadable' if fewer than 2 could be read. A point lower than the one at the previous voltage is
 marked in the 'check' column (a misread digit, e.g. 5 read as 3); look at its crop.
 How the box is read: the digits are the tallest dark shapes; tesseract reads them, and where
 a digit's shape clearly matches a font digit (the Vega's 1 is often read as 4 by tesseract)
@@ -98,9 +97,9 @@ MAX_MV          = 450                               # awg_dnp_server.m (527 setu
                                                     # before); the cap in use is read from its
                                                     # status port before a scan (see awg_cap_mv)
 STATUS_PORT     = 1235
-SETTLE_S        = 5.0
+SETTLE_S        = 10.0
 READ_INTERVAL_S = 1.0
-MAX_READS       = 8
+N_READS         = 3                                 # readings per point, after SETTLE_S
 REL_TOL         = 0.02
 ABS_TOL         = 5e-5                              # mW
 AWG_RETRIES     = 3
@@ -502,11 +501,14 @@ def close(a, b):
 
 
 def read_point(region, crop_base, log):
-    """Read until two valid readings in a row agree. Returns
-    (value or None, status, list of (time, value, text)). Crops go to crop_base_<n>.png."""
+    """Take N_READS readings, READ_INTERVAL_S apart. Returns (median of the readable ones or
+    None, status, list of (time, value, text)): 'ok' if at least 2 are readable and all of
+    those agree within 2 %, 'unstable' if they do not, 'unreadable' if fewer than 2 are
+    readable. Crops go to crop_base_<n>.png."""
     reads = []
-    prev = None
-    for n in range(1, MAX_READS + 1):
+    for n in range(1, N_READS + 1):
+        if n > 1:
+            time.sleep(READ_INTERVAL_S)
         t = time.time()
         crop = grab_region(region)
         crop.save("%s_%d.png" % (crop_base, n))
@@ -514,14 +516,12 @@ def read_point(region, crop_base, log):
         shown = "%s %s" % ("?" if num is None else "%g" % num, unit or "?")
         reads.append((t, val, shown))
         log("    read %d: %s  (%s)" % (n, shown, how))
-        if val is not None and prev is not None and close(val, prev):
-            return 0.5 * (val + prev), "ok", reads
-        prev = val
-        time.sleep(READ_INTERVAL_S)
-    valid = [r[1] for r in reads if r[1] is not None]
-    if not valid:
-        return None, "unreadable", reads
-    return valid[-1], "unstable", reads
+    valid = sorted(r[1] for r in reads if r[1] is not None)
+    if len(valid) < 2:
+        return (valid[0] if valid else None), "unreadable", reads
+    med = valid[len(valid) // 2] if len(valid) % 2 else 0.5 * (valid[len(valid) // 2 - 1] + valid[len(valid) // 2])
+    status = "ok" if close(valid[0], valid[-1]) else "unstable"
+    return med, status, reads
 
 
 def read_freq_file(path):
