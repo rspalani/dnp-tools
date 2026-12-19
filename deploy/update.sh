@@ -11,6 +11,7 @@
 #   3. copies the programs to /opt/dnptools and the TopSpin commands to TopSpin,
 #      keeping each replaced file in /opt/dnptools/backup/<date>/,
 #   4. never overwrites the site files: awg_cmd.py (AWG address), awg_power_cal.txt,
+#      powercal_freqs.txt,
 #      and the settings files in /opt/nmrdata/dnp_settings (new ones are added),
 #   5. copies the settings files of the old folder /opt/nmrdata/fs_settings into
 #      dnp_settings under their new names (settings_<name>.py -> fs_<name>.py,
@@ -144,6 +145,8 @@ echo "installing $COMMIT ($CDATE):"
 for f in dnp_core.py dnp_viewer.py dnp_rephase_core.py; do install_file "$SRC/dnptools/$f" "$OPT"; done
 install_file "$SRC/dnptools/awg_cmd.py" "$OPT" keep
 install_file "$SRC/dnptools/awg_power_cal.txt" "$OPT" keep
+install_file "$SRC/dnptools/awg_powercal.py" "$OPT"
+install_file "$SRC/dnptools/powercal_freqs.txt" "$OPT" keep
 for f in "$SRC"/topspin/*.py; do install_file "$f" "$TOPSPIN_USER"; done
 # settings: first the site's own files from the old folder, under their new names
 if [ -d "$OLD_SETTINGS" ]; then

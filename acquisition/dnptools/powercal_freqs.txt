@@ -1,0 +1,22 @@
+# powercal_freqs.txt  -  frequencies for awg_powercal.py (one source power curve each)
+#
+# One frequency per line, in GHz, followed by an optional label (the rest of the line).
+# Lines starting with # are ignored. The scan runs in the order given here.
+#
+# Reference: the frequency of the current awg_power_cal.txt, to compare with that table
+526.012   reference (awg_power_cal.txt)
+# m-TinyPol (Ravi, 2026-12-19)
+526.280   m-tinypol +max
+527.008   m-tinypol zero crossing
+527.120   m-tinypol -max
+# P1 diamond, room temperature (Ravi, 2026-12-19)
+525.974   p1-RT +shoulder
+526.010   p1-RT +max
+526.090   p1-RT zero crossing
+526.176   p1-RT -max
+526.196   p1-RT -shoulder
+# P1 diamond, 100 K (read off the profile of run 20261107-144152_p1_e100)
+525.980   p1-100K +plateau
+526.008   p1-100K +max
+526.101   p1-100K zero crossing
+526.178   p1-100K -max
