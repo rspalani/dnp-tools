@@ -146,6 +146,7 @@ for f in dnp_core.py dnp_viewer.py dnp_rephase_core.py; do install_file "$SRC/dn
 install_file "$SRC/dnptools/awg_cmd.py" "$OPT" keep
 install_file "$SRC/dnptools/awg_power_cal.txt" "$OPT" keep
 install_file "$SRC/dnptools/awg_powercal.py" "$OPT"
+install_file "$SRC/dnptools/powercal_sample.png" "$OPT"
 install_file "$SRC/dnptools/powercal_freqs.txt" "$OPT" keep
 for f in "$SRC"/topspin/*.py; do install_file "$f" "$TOPSPIN_USER"; done
 # settings: first the site's own files from the old folder, under their new names
