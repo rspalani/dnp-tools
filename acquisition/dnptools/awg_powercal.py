@@ -11,6 +11,13 @@ around the Vega's number and one around its unit (the Vega autoranges: nW, uW, m
 reads both with tesseract (OCR) and converts to mW. Every crop is saved next to its value,
 so any reading can be checked by eye.
 
+Before a scan: TURN OFF THE ROOM LIGHTS. A reflection of the ceiling lights on the Vega
+display turned a 3 into a 2 in a test; with the lights off the camera switches to its
+grey night picture, which reads well. Show the video large (full screen if possible).
+/opt/dnptools/powercal_sample.png shows a good picture with the two boxes drawn as 'pick'
+wants them: the number box tight around the digits, the unit box around the unit only
+(not the range text under it).
+
 Run it in a terminal on bruk800wb (plain python3, not TopSpin), as nmrsu:
 
     python3 /opt/dnptools/awg_powercal.py pick
@@ -76,6 +83,7 @@ AWG_PYTHON      = "python"                          # as in dnp_core.py
 AWG_CMD_PATH    = DNPTOOLS + "/awg_cmd.py"
 POWER_CAL_PATH  = DNPTOOLS + "/awg_power_cal.txt"
 FREQ_FILE       = DNPTOOLS + "/powercal_freqs.txt"
+SAMPLE_PATH     = DNPTOOLS + "/powercal_sample.png"
 ACTIVE_PATH     = "/opt/nmrdata/dnp_active.json"    # a DNP run in progress (dnp_core.py)
 ACTIVE_STALE_S  = 600
 OUT_ROOT        = "/opt/nmrdata/powercal"
@@ -560,6 +568,8 @@ def pick_box(img, title):
 
 
 def cmd_pick():
+    print("Turn off the room lights (glare on the display causes misreads) and show the "
+          "video large.\nExample of the two boxes: %s" % SAMPLE_PATH)
     print("Taking a screenshot in 3 s: bring the webcam page to the front.")
     time.sleep(3)
     img = grab_screen()
