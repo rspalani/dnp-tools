@@ -575,6 +575,14 @@ def cmd_pick():
     img = grab_screen()
     boxes = {"number": pick_box(img, "1 of 2: drag a box around the Vega's NUMBER only"),
              "unit": pick_box(img, "2 of 2: drag a box around the UNIT only (mW, uW ...)")}
+    n, u = boxes["number"], boxes["unit"]
+    if (n["x"] <= u["x"] and u["x"] + u["w"] <= n["x"] + n["w"]
+            and n["y"] <= u["y"] and u["y"] + u["h"] <= n["y"] + n["h"]):
+        sys.exit("The unit box lies inside the number box: the number box must hold the digits "
+                 "only (see %s). Nothing saved; run pick again." % SAMPLE_PATH)
+    if n["h"] > 3 * u["h"] or n["w"] > 8 * n["h"]:
+        print("Warning: the number box looks larger than the digits (%dx%d px); draw it "
+              "tight around the digits if 'test' below does not read them." % (n["w"], n["h"]))
     with open(REGION_PATH, "w") as fh:
         json.dump(boxes, fh)
     print("saved in %s" % REGION_PATH)
@@ -638,6 +646,14 @@ def cmd_scan(args):
                   % (cap, ",".join(str(v) for v in above), cap))
             mv_list = [v for v in mv_list if v <= cap]
     region = load_region()
+    num_crop, unit_crop = grab_region(region)
+    num, ntext = ocr_number(num_crop)
+    unit, utext = ocr_unit(unit_crop)
+    if num is None or unit is None:
+        sys.exit("The meter cannot be read from the saved boxes (number: '%s', unit: %s); "
+                 "nothing sent. Run  python3 %s pick  again (boxes tight around the digits and "
+                 "the unit, see %s)." % (ntext, utext, sys.argv[0], SAMPLE_PATH))
+    print("Meter reads %g %s now; starting." % (num, unit))
     act = run_in_progress()
     if act and not force:
         sys.exit("A DNP run is in progress (%s); not starting. --force to override."
