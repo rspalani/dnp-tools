@@ -62,3 +62,14 @@ cw_min_ghz = 525
 cw_max_ghz = 530
 max_amp_v = 0.4
 enabled = yes
+
+[TopSpinVT]
+# Values of TopSpin's temperature window (Bruker BCU strip): read from the record
+# file TopSpin writes while recording is on in that window. Nothing is sent to
+# TopSpin. This section is optional.
+#   record_dir    folder of the record files (empty: /opt/topspin3.6.2/prog/logfiles)
+#   poll_seconds  how often the newest line is read (2-3600)
+#   enabled = no  hides the strip
+record_dir =
+poll_seconds = 5
+enabled = yes

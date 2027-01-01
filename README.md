@@ -81,6 +81,10 @@ runs on the Topspin PC and shows, logs, and partly controls:
   on/off, mode, frequency, and drive, every second, with **Stop** and a **CW**
   tone at a chosen frequency.
 
+- **TopSpin temperature window** (strip "Bruker BCU"): probe (BCU) and shims
+  temperatures, heater output, gas flow, and chiller mode, as far as TopSpin
+  records them. **Read-only**: only TopSpin's record file is read.
+
 A companion **log viewer** plots any time range of the saved logs.
 
 | File | What it is |
@@ -180,6 +184,10 @@ missing, the monitor writes one with the placeholder addresses. Sections:
   `port` (1234), `status_port` (1235), `cw_min_ghz` and `cw_max_ghz` (525 and 530),
   `max_amp_v` (0.4, also the hard limit), `enabled`.
 
+- `[TopSpinVT]` (optional): `record_dir` (empty: `/opt/topspin3.6.2/prog/logfiles`),
+  `poll_seconds` (5), `enabled`. Versions of the monitor without this strip stop
+  with an error on this section, so remove it before going back to one.
+
 The real file stays only on the instrument PC (it is in `.gitignore`).
 
 ### Using the monitor
@@ -226,6 +234,22 @@ on the same screen brings the open window to the front; on another screen
   timeout must be handled on the instrument's front panel; the buttons are greyed
   out then. The saved start level is kept in `ami1700_mode.json`, so a restart
   of the monitor finishes a Fill.
+- **Bruker BCU strip**: TopSpin's temperature window has to be *recording* for the
+  strip to show values. Record into a new file each time: when a recording is
+  continued in an old file, TopSpin appends without writing the column names
+  again, even if the selection of columns has changed. The monitor shows no
+  values from such a file rather than possibly swapped ones. Columns used
+  (others are ignored; missing ones show as blank or `---`):
+
+  | Shown | TopSpin parameter |
+  |---|---|
+  | probe / shims temperature | `VTC_REG_TEMP_CH1` / `_CH2` |
+  | their targets (logged) | `VTC_TARG_TEMP_CH1` / `_CH2` |
+  | their heaters, % | `VTC_ACT_POW_CH1` / `_CH2` |
+  | heater limits | `VTC_MAX_POW_CH1` / `_CH2`, `VTC_FULL_POW_CH1` / `_CH2` |
+  | probe gas flow and its target, L/h | `VTC_MEASURED_GASFLOW`, `VTC_OPERATE_GASFLOW` |
+  | chiller mode | `VTC_CHILL_ACT_STRENGTH` (0 Off, 1 Weak, 2 Medium, 3 Strong) |
+
 - **Layout**: MAS3 panels on the left; on the right the AMC 527 panel, then the
   Lake Shore readouts (bearing A, drive B, LN2 level) and plots, with all Lake
   Shore and LN2 autofill controls in a narrow column at the right edge. The
@@ -331,6 +355,7 @@ python3 /opt/dnptools/dnp_monitor/dnp_logviewer.py [--start "2026-11-01 08:00" -
 | `mas_logs/<controller>/` | spin rate, signal, status, pressures | 1 s |
 | `lakeshore336_logs/` | full readout (`*.csv`) and fast temperature file (`*_fast.csv`) | 5 s / 3 s |
 | `ami1700_logs/` | level, fill levels, state, valve, alarms, events (mode changes) | `poll_seconds` |
+| `topspin_vt_logs/` | TopSpin temperature window: probe and shims temperatures, targets, heaters, gas flow, chiller mode | `poll_seconds` of `[TopSpinVT]` (5 s) |
 | `awg_logs/` | AMC 527 source state (output, mode, frequency, drive, last command, AWG link ok/down), commands sent from the monitor, DNP run start/end | on change |
 
 A new file starts every 24 h. Files are gzipped 2 days after their last write
@@ -341,10 +366,8 @@ noted in `housekeeping.log`. Read a gzipped log with `zcat`, or
 
 ### Changing the code
 
-The programs were written with Claude, and further changes can be made the same
-way: open this repository in Claude Code (or a Claude session with the
-repository attached), describe the change, and have it commit and push. Then
-update the Topspin PC as described under Installation (pull, copy, restart).
+Commit and push changes to this repository, then update the Topspin PC as
+described under Installation.
 
 Points worth keeping when changing things:
 
