@@ -29,6 +29,7 @@ Everything lives under BASE_DIR (default /home/nmrsu/dnp_monitor):
     lakeshore336_logs/             Lake Shore CSV files (full and _fast)
     ami1700_logs/                  AMI 1700 LN2 level CSV files
     awg_logs/                      AMC 527 source state, one line per change
+    topspin_vt_logs/               TopSpin temperature window, one line per reading
     housekeeping.log               what the log housekeeping compressed/deleted
 
 Housekeeping: log files are gzipped (file.csv -> file.csv.gz) 2 days after
@@ -42,6 +43,11 @@ instead, and the main (gas supply) and tank pressures are also read, every
 10 s, from the Service > Diagnosis Informations page, which only the Service
 user may open. The program only ever submits the login and logout forms; it
 never submits any form of those pages.
+
+TopSpin temperature window: read from the record file that TopSpin writes while
+recording is on in that window (the newest "Bruker VTU record file" in
+/opt/topspin3.6.2/prog/logfiles). Only the file is read; nothing is sent to
+TopSpin or the instrument.
 
 AMC 527: the status comes from the AWG server's read-only status port (1235;
 awg_dnp_server.m with the status port). The monitor keeps one connection to it
@@ -208,6 +214,17 @@ AWG_TOUCHED_PATH = "/opt/nmrdata/dnp_awg_touched"  # written before each command
 DNP_ACTIVE_STALE_S = 600
 AWG_CSV_COLUMNS = ["time_local", "unix_time", "host", "reachable", "output", "mode", "freq_ghz", "amp_v",
                    "command", "result", "since", "from", "awg_link", "dnp_run", "event"]
+
+# --- TopSpin temperature window (edte): probe gas / shims channels, gas flow, chiller ---
+VT_LOG_SUBDIR = "topspin_vt_logs"
+VT_DEFAULTS = {"poll_seconds": 5.0, "record_dir": "", "enabled": True}
+VT_ERROR_LOG_EVERY_S = 60.0                        # without readings, one error row per minute
+VT_STALE_AFTER_S = 60.0                            # older values are not shown or logged as current
+VT_RECORD_DIR = "/opt/topspin3.6.2/prog/logfiles"  # where the temperature window writes its record files
+VT_KEYS = ("probe_temp_K", "probe_target_K", "probe_heater_pct", "probe_heater_max_pct", "probe_heater_max_W",
+           "shim_temp_K", "shim_target_K", "shim_heater_pct", "shim_heater_max_pct", "shim_heater_max_W",
+           "probe_gas_lph", "probe_gas_target_lph", "chiller_mode", "chiller_code")
+VT_CSV_COLUMNS = ["time_local", "unix_time"] + list(VT_KEYS) + ["status"]
 
 # --- Look --------------------------------------------------------------------
 UI_FONT = "Helvetica"
@@ -420,7 +437,8 @@ def load_config(path):
     """
     Returns (MAS controllers in file order, Lake Shore host/port, AMI 1700 settings,
     whether the file was created, whether the [AMI1700] section was added to it,
-    AMC 527 settings from the optional [AMC527] section).
+    AMC 527 settings from the optional [AMC527] section, TopSpin temperature
+    window settings from the optional [TopSpinVT] section).
     """
     path = Path(path)
     created = False
@@ -449,6 +467,7 @@ def load_config(path):
     lakeshore = {"host": LS_HOST, "port": LS_PORT, "hold_minutes": HOLD_DEFAULT_MIN}
     ami = dict(AMI_DEFAULTS)
     awg = dict(AWG_DEFAULTS)
+    vt = dict(VT_DEFAULTS)
     for name in parser.sections():
         section = parser[name]
 
@@ -470,6 +489,17 @@ def load_config(path):
                 fail("cw_min_ghz must be below cw_max_ghz")
             if not 0 < awg["max_amp_v"] <= AWG_HARD_MAX_V:
                 fail("max_amp_v must be above 0 and at most {:g}".format(AWG_HARD_MAX_V))
+            continue
+
+        if name.lower() == "topspinvt":
+            try:
+                vt["poll_seconds"] = section.getfloat("poll_seconds", VT_DEFAULTS["poll_seconds"])
+                vt["record_dir"] = section.get("record_dir", "").strip()
+                vt["enabled"] = section.getboolean("enabled", True)
+            except ValueError as error:
+                fail(str(error))
+            if not 2 <= vt["poll_seconds"] <= 3600:
+                fail("poll_seconds must be 2-3600")
             continue
 
         if name.lower() == "lakeshore336":
@@ -529,7 +559,7 @@ def load_config(path):
         raise ConfigError("{}: no MAS controller sections".format(path))
     if len(controllers) > 3:
         raise ConfigError("{}: at most 3 MAS controllers fit in the window".format(path))
-    return controllers, lakeshore, ami, created, ami_added, awg
+    return controllers, lakeshore, ami, created, ami_added, awg, vt
 
 
 # ==========================================================================
@@ -2256,11 +2286,251 @@ class AwgPoller(threading.Thread):
 # patterns, inside its own log folders, are ever touched.
 # ==========================================================================
 
+# ==========================================================================
+# TopSpin temperature window (probe gas and shims channels, gas flow, chiller)
+# ==========================================================================
+#
+# Read from the record file that TopSpin itself writes while recording is switched on in its
+# temperature window: a CSV file in VT_RECORD_DIR, one line per interval. The header lines name
+# the columns by TopSpin's parameter names (VTC_...), which the operator chooses in that window:
+#     # Bruker VTU record file                                    #
+#     #VTC_REG_TEMP_CH1,VTC_TARG_TEMP_CH1,VTC_ACT_POW_CH1,VTC_MEASURED_GASFLOW
+#     #FORMAT,K,K,%,lph
+#     26.Aug.2026 13:42:31,276.997,277.000,6.7,799
+# Only the file is read. Nothing is sent to TopSpin or to the instrument, so nothing here can
+# change a set point, a flow, or the chiller.
+
+VT_RECORD_MARK = b"# Bruker VTU record file"
+VT_CHUNK = 1 << 18
+VT_RESTART_GAP_S = 120                     # no line for this long: recording was stopped and started again
+VT_SCAN_RE = re.compile(rb"^(?:#(VTC_[^\r\n]*)|(\d{1,2}\.[A-Z][a-z]{2}\.\d{4} \d\d):(\d\d):(\d\d),)", re.M)
+VT_PARAMETERS = {                          # channel 1 is the probe gas, channel 2 the shims
+    "VTC_REG_TEMP_CH1": "probe_temp_K", "VTC_TARG_TEMP_CH1": "probe_target_K",
+    "VTC_ACT_POW_CH1": "probe_heater_pct", "VTC_MAX_POW_CH1": "probe_heater_max_pct",
+    "VTC_FULL_POW_CH1": "probe_heater_max_W",
+    "VTC_REG_TEMP_CH2": "shim_temp_K", "VTC_TARG_TEMP_CH2": "shim_target_K",
+    "VTC_ACT_POW_CH2": "shim_heater_pct", "VTC_MAX_POW_CH2": "shim_heater_max_pct",
+    "VTC_FULL_POW_CH2": "shim_heater_max_W",
+    "VTC_MEASURED_GASFLOW": "probe_gas_lph", "VTC_OPERATE_GASFLOW": "probe_gas_target_lph",
+    "VTC_CHILL_ACT_STRENGTH": "chiller_code",
+}
+VT_CHILLER_MODES = {0: "Off", 1: "Weak", 2: "Medium", 3: "Strong"}
+VT_MONTHS = {name: index + 1 for index, name in enumerate(
+    "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split())}
+VT_TIME_RE = re.compile(r"^(\d{1,2})\.([A-Z][a-z]{2})\.(\d{4}) (\d\d):(\d\d):(\d\d)$")
+
+
+def vt_epoch(text):
+    match = VT_TIME_RE.match(text)
+    if not match or match.group(2) not in VT_MONTHS:
+        raise ValueError("unexpected line in the record file: {!r}".format(text[:60]))
+    day, month, year, hour, minute, second = match.groups()
+    return time.mktime((int(year), VT_MONTHS[month], int(day), int(hour), int(minute), int(second), 0, 0, -1))
+
+
+def vt_row(names, line):
+    """One line of a record file as a reading; ValueError if it is not a complete data line."""
+    fields = [field.strip() for field in line.split(",")]
+    epoch = vt_epoch(fields[0])
+    if len(fields) != len(names) + 1:
+        raise ValueError("a line of the record file has {} values for {} columns".format(
+            len(fields) - 1, len(names)))
+    reading = {"epoch": epoch}
+    for name, field in zip(names, fields[1:]):
+        key = VT_PARAMETERS.get(name)
+        if key is None:
+            continue
+        value = number_or_nan(field)
+        if not math.isfinite(value) or (key.endswith("_temp_K") and value <= 0):
+            value = None                   # 0.000 K: the sensor is not connected
+        if value is not None and key.endswith("_pct") and not 0 <= value <= 100:
+            raise ValueError("the record file's columns do not match its header ({} = {:g} %)".format(name, value))
+        reading[key] = value
+    code = reading.get("chiller_code")
+    if code is not None:
+        reading["chiller_code"] = int(code)
+        reading["chiller_mode"] = VT_CHILLER_MODES.get(int(code), "code {}".format(int(code)))
+    return reading
+
+
+class VtRecordReader:
+    """The newest line of the newest record file in the folder."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.is_record = {}          # (path, inode) -> whether the file starts like a record file
+        self.path = self.inode = None     # the file followed
+        self.scanned = 0             # how much of it was scanned, and what was found:
+        self.names = None            # its columns
+        self.restarted = None        # time of a restart of the recording after the header
+        self.previous = self.hour = self.hour_epoch = None
+        self.clock_back = False
+
+    def newest(self):
+        found = []
+        with os.scandir(self.folder) as entries:
+            for entry in entries:
+                if entry.is_file():
+                    stat = entry.stat()
+                    found.append((stat.st_mtime, entry.path, stat.st_ino, stat.st_size))
+        for _, path, inode, size in sorted(found, reverse=True):
+            key = (path, inode)
+            if key not in self.is_record:
+                with open(path, "rb") as handle:
+                    head = handle.read(4096)
+                if len(head) < 512 and VT_RECORD_MARK not in head:
+                    continue               # just created: look again next time
+                self.is_record[key] = VT_RECORD_MARK in head
+            if self.is_record[key]:
+                return path, inode, size
+        raise ValueError("no record file in {}".format(self.folder))
+
+    def scan(self, handle, end):
+        """Read what was added to the file: the column names, and whether the recording was
+        interrupted after them. In small pieces with pauses, for files of 100 MB and more."""
+        while self.scanned < end:
+            handle.seek(self.scanned)
+            block = handle.read(min(VT_CHUNK, end - self.scanned))
+            block = block[:block.rfind(b"\n") + 1]
+            if not block:
+                raise ValueError("unexpected contents in {}".format(self.path))
+            for match in VT_SCAN_RE.finditer(block):
+                if match.group(1):
+                    names = match.group(1).decode("ascii", "replace")
+                    self.names = [name.strip() for name in names.split(",")]
+                    self.restarted = self.previous = None
+                    self.clock_back = False
+                    continue
+                hour, minute, second = match.group(2), int(match.group(3)), int(match.group(4))
+                if hour != self.hour:
+                    self.hour = hour
+                    self.hour_epoch = vt_epoch(hour.decode("ascii") + ":00:00")
+                epoch = self.hour_epoch + 60 * minute + second
+                if self.previous is not None:
+                    gap = epoch - self.previous
+                    if gap < -3000:                   # end of daylight-saving time
+                        self.clock_back = True
+                    elif gap > VT_RESTART_GAP_S:
+                        if self.clock_back and abs(gap - 3600) < VT_RESTART_GAP_S:
+                            self.clock_back = False
+                        else:
+                            self.restarted = epoch
+                self.previous = epoch
+            self.scanned += len(block)
+            if self.scanned < end:
+                time.sleep(0.01)
+
+    def read(self):
+        path, inode, size = self.newest()
+        if (path, inode) != (self.path, self.inode) or size < self.scanned:
+            self.path, self.inode, self.scanned = path, inode, 0
+            self.names = self.restarted = self.previous = self.hour = None
+            self.clock_back = False
+        with open(path, "rb") as handle:
+            handle.seek(max(0, size - 8192))
+            tail = handle.read(min(size, 8192))
+            tail = tail[:tail.rfind(b"\n") + 1]       # without a half-written last line
+            self.scan(handle, max(0, size - 8192) + len(tail))
+        lines = tail.decode("ascii", "replace").splitlines()
+        name = os.path.basename(path)
+        if not self.names:
+            raise ValueError("no column names in {}".format(name))
+        if not lines or lines[-1].startswith("#"):
+            raise ValueError("the record file {} has no values yet".format(name))
+        reading = vt_row(self.names, lines[-1])
+        if self.restarted is not None and time.time() - reading["epoch"] <= VT_STALE_AFTER_S:
+            # TopSpin appends without writing the columns again, and they may have been changed
+            raise ValueError("recording was restarted in {} ({}), so its columns are uncertain; record into a "
+                             "new file".format(name, datetime.fromtimestamp(self.restarted).strftime("%d %b %H:%M")))
+        return dict(reading, file=path)
+
+
+class VtLog:
+    """topspin_vt_logs/topspin_vt_<date>.csv; a new file every NEW_FILE_EVERY_S."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self.handle = self.writer = self.started = None
+
+    def write(self, epoch, reading, status):
+        if self.handle is None or epoch - self.started >= NEW_FILE_EVERY_S:
+            self.close()
+            path = self.folder / "topspin_vt_{}.csv".format(
+                datetime.fromtimestamp(epoch).strftime("%Y-%m-%d_%H%M%S"))
+            self.handle = open(str(path), "a", newline="")
+            self.writer = csv.writer(self.handle)
+            if self.handle.tell() == 0:
+                self.writer.writerow(VT_CSV_COLUMNS)
+            self.started = epoch
+        values = ["" if reading.get(key) is None else reading[key] for key in VT_KEYS]
+        self.writer.writerow([datetime.fromtimestamp(epoch).isoformat(timespec="seconds"),
+                              "{:.3f}".format(epoch)] + values + [status])
+        self.handle.flush()
+
+    def close(self):
+        if self.handle is not None:
+            self.handle.close()
+            self.handle = None
+
+
+class VtPoller(threading.Thread):
+    """Reads the temperature window's values every poll_seconds and logs each new reading once.
+    Runs apart from the MAS and Lake Shore loggers, so a slow or missing source cannot delay them."""
+
+    def __init__(self, cfg, folder, out_queue, read=None):
+        super().__init__(daemon=True)
+        self.cfg = cfg
+        self.out_queue = out_queue
+        self.read = read or VtRecordReader(cfg["record_dir"] or VT_RECORD_DIR).read
+        self.log = VtLog(folder)
+        self.stop_event = threading.Event()
+        self.last_epoch = None
+        self.last_error_logged = None
+
+    def stop(self):
+        self.stop_event.set()
+
+    def poll(self):
+        now = time.time()
+        reading, error = {}, ""
+        try:
+            reading = self.read()
+            if now - reading["epoch"] > VT_STALE_AFTER_S:
+                error = "TopSpin is not recording (last value {}); start the recording in its temperature " \
+                        "window".format(datetime.fromtimestamp(reading["epoch"]).strftime("%Y-%m-%d %H:%M"))
+        except Exception as exc:              # a missing file, network, or parse error
+            error = "{}: {}".format(type(exc).__name__, exc)
+        log_error = ""
+        try:
+            if error:
+                if self.last_error_logged is None or now - self.last_error_logged >= VT_ERROR_LOG_EVERY_S:
+                    self.log.write(now, {}, "ERROR: " + error)
+                    self.last_error_logged = now
+            else:
+                self.last_error_logged = None
+                if reading["epoch"] != self.last_epoch:
+                    self.log.write(reading["epoch"], reading, "ok")
+                    self.last_epoch = reading["epoch"]
+        except OSError as exc:
+            log_error = str(exc)
+        self.out_queue.put(dict(reading, error=error, log_error=log_error))
+
+    def run(self):
+        try:
+            while not self.stop_event.is_set():
+                self.poll()
+                self.stop_event.wait(self.cfg["poll_seconds"])
+        finally:
+            self.log.close()
+
+
 LOG_FILE_PATTERNS = (
     (MAS_LOG_SUBDIR + "/*", re.compile(r"^[A-Za-z0-9_.-]+_\d{4}-\d\d-\d\d_\d{6}\.csv(\.gz)?$")),
     (LS_LOG_SUBDIR, re.compile(r"^lakeshore336_\d{8}T\d{6}_\d{6}Z(_fast)?\.csv(\.gz)?$")),
     (AMI_LOG_SUBDIR, re.compile(r"^ami1700_\d{4}-\d\d-\d\d_\d{6}\.csv(\.gz)?$")),
     (AWG_LOG_SUBDIR, re.compile(r"^awg_\d{4}-\d\d-\d\d_\d{6}\.csv(\.gz)?$")),
+    (VT_LOG_SUBDIR, re.compile(r"^topspin_vt_\d{4}-\d\d-\d\d_\d{6}\.csv(\.gz)?$")),
 )
 
 
@@ -2406,6 +2676,7 @@ _DARK_FG = {          # light-mode text colour -> dark-mode text colour
     "#0f7f8c": "#33c1d1",   # LN2
     "#0072b2": "#4aa8ff",   # bearing
     "#d55e00": "#ff8c42",   # drive
+    "#a0356f": "#f07ab8",   # TopSpin temperature
 }
 _DARK_PLOT = {        # matplotlib colours
     "#ffffff": "#0f141a",
@@ -2421,6 +2692,7 @@ _DARK_PLOT = {        # matplotlib colours
     "#0f7f8c": "#33c1d1",
     "#0072b2": "#4aa8ff",
     "#d55e00": "#ff8c42",
+    "#a0356f": "#f07ab8",
     "#56b4e9": "#8fd0ff",   # viewer: bearing sense
     "#6b7480": "#9aa4b0",   # viewer: greys and olives
     "#a3aab3": "#6c7580",
@@ -4078,6 +4350,92 @@ def lakeshore_hint(error):
     return ""
 
 
+class VtPanel:
+    """One strip with the values of TopSpin's temperature window: probe gas (BCU) and shims
+    temperatures with their heaters, gas flow, and chiller mode. Read-only; no controls."""
+
+    def __init__(self, app, parent):
+        self.queue = queue.Queue()
+        self.latest = None
+        self.frame = tk.Frame(parent, relief="groove", borderwidth=2, bg=PANEL_BG)
+        title = tk.Frame(self.frame, bg=INK, padx=10)
+        title.pack(side="left", fill="y")
+        tk.Label(title, text="Bruker BCU", font=(UI_FONT, 12, "bold"), fg="white", bg=INK).pack(anchor="w", pady=(6, 0))
+        tk.Label(title, text="temperature", font=(UI_FONT, 10), fg="white", bg=INK).pack(anchor="w")
+        self.time_label = tk.Label(title, text="", font=(UI_FONT, 9), fg="#c9d4e2", bg=INK, width=12, anchor="w")
+        self.time_label.pack(anchor="w")
+        body = tk.Frame(self.frame, bg=PANEL_BG, padx=6, pady=3)
+        body.pack(side="left", fill="both", expand=True)
+        self.boxes = {}
+        for column, (key, name) in enumerate((("probe", "Probe (BCU)"), ("shim", "Shims"),
+                                              ("gas", "Probe gas"), ("chiller", "Chiller"))):
+            body.columnconfigure(column, weight=1, uniform="vt")
+            box = tk.Frame(body, relief="groove", borderwidth=2, padx=8, bg="white")
+            box.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 6, 0))
+            tk.Label(box, text=name, font=(UI_FONT, 10), bg="white", anchor="e").pack(fill="x")
+            big = tk.Label(box, text="---", font=(UI_FONT, 18, "bold"), fg="#888888", bg="white", anchor="e", width=1)
+            big.pack(fill="x")
+            sub = tk.Label(box, text="", font=(UI_FONT, 9), fg=MUTED, bg="white", anchor="e", width=1)
+            sub.pack(fill="x")
+            self.boxes[key] = (big, sub)
+        # Why there are no values (full width, only while there are none)
+        self.note = tk.Label(body, text="", font=(UI_FONT, 9), fg=ERROR_RED, bg=PANEL_BG, anchor="w", width=1)
+        folder = Path(app.args.base_dir) / VT_LOG_SUBDIR
+        self.poller = VtPoller(app.args.vt, folder, self.queue)
+        self.poller.start()
+        print("TopSpin temperature window: every {:g} s into {}".format(app.args.vt["poll_seconds"], folder),
+              file=sys.stderr)
+
+    def stop(self):
+        self.poller.stop()
+
+    def tick(self):
+        while True:
+            try:
+                self.latest = self.queue.get_nowait()
+            except queue.Empty:
+                break
+        latest = self.latest
+        if latest is None:
+            return
+        error = latest["error"]
+        if not error and time.time() - latest["epoch"] > VT_STALE_AFTER_S:
+            error = "no fresh reading"
+        shown = vt_texts({} if error else latest)
+        for key, (big_text, sub_text) in shown.items():
+            big, sub = self.boxes[key]
+            big.configure(text=big_text, fg="#888888" if big_text == "---" else INK)
+            sub.configure(text=sub_text)
+        if latest.get("epoch"):
+            self.time_label.configure(text=datetime.fromtimestamp(latest["epoch"]).strftime(
+                "%H:%M:%S" if not error else "%d %b %H:%M"))
+        problem = "no values: " + error if error else (
+            "not logged: " + latest["log_error"] if latest["log_error"] else "")
+        self.note.configure(text=problem)
+        if problem:
+            self.note.grid(row=1, column=0, columnspan=4, sticky="ew")
+        else:
+            self.note.grid_remove()
+
+
+def vt_texts(reading):
+    """{box: (large text, small text)} of a reading; '---' for a value that is missing."""
+    def text(key, pattern):
+        value = reading.get(key)
+        return "" if value is None else pattern.format(value)
+
+    def channel(name):
+        heater = text(name + "_heater_pct", "heater {:.1f} %")
+        limit = " of ".join(t for t in (text(name + "_heater_max_pct", "{:g} %"),
+                                        text(name + "_heater_max_W", "{:g} W")) if t)
+        return (text(name + "_temp_K", "{:.1f} K") or "---",
+                heater + (" (max {})".format(limit) if heater and limit else ""))
+
+    return {"probe": channel("probe"), "shim": channel("shim"),
+            "gas": (text("probe_gas_lph", "{:.0f} L/h") or "---", text("probe_gas_target_lph", "target {:g}")),
+            "chiller": (text("chiller_mode", "{}") or "---", text("chiller_code", "code {}"))}
+
+
 class LakeShorePanel:
 
     def __init__(self, app, parent):
@@ -4801,6 +5159,9 @@ class MonitorApp:
         self.awg = AwgPanel(self, right) if args.awg["enabled"] else None
         if self.awg is not None:
             self.awg.frame.pack(fill="x", pady=(0, 3))
+        self.vt = VtPanel(self, right) if args.vt["enabled"] else None
+        if self.vt is not None:
+            self.vt.frame.pack(fill="x", pady=(0, 3))
         self.ls = LakeShorePanel(self, right)
         self.ls.frame.pack(fill="both", expand=True)
         self.ami = self.ls.ami
@@ -5039,6 +5400,8 @@ class MonitorApp:
             self.ami.tick()
         if self.awg is not None:
             self.awg.tick()
+        if self.vt is not None:
+            self.vt.tick()
         for plot in self.plots:
             plot.tick()
         if self.compact is not None:
@@ -5070,6 +5433,8 @@ class MonitorApp:
             self.ami.stop()
         if self.awg is not None:
             self.awg.stop()
+        if self.vt is not None:
+            self.vt.stop()
         for panel in self.mas:
             panel.stop()
         self.ls.thread.join(timeout=self.args.timeout + 3)
@@ -5201,7 +5566,7 @@ def main():
     args = parse_args()
     root = tk.Tk()
     try:
-        args.mas, lakeshore, args.ami, created, ami_added, args.awg = load_config(args.config)
+        args.mas, lakeshore, args.ami, created, ami_added, args.awg, args.vt = load_config(args.config)
     except ConfigError as error:
         print("Configuration error: {}".format(error), file=sys.stderr)
         root.withdraw()

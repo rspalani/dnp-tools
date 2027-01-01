@@ -68,6 +68,7 @@ CONFIG_NAME = "dnp_monitor.conf"
 MAS_LOG_SUBDIR = "mas_logs"
 LS_LOG_SUBDIR = "lakeshore336_logs"
 AMI_LOG_SUBDIR = "ami1700_logs"
+VT_LOG_SUBDIR = "topspin_vt_logs"
 EXPORT_SUBDIR = "exports"
 
 FULL_RES_MAX_ROWS = 400000     # per source; longer ranges are read as min/max bins
@@ -95,6 +96,7 @@ BEARING = "#0072B2"
 DRIVE = "#D55E00"
 BEARING_LIGHT = "#56B4E9"
 AMI_COLOR = "#0f7f8c"
+VT_COLOR = "#a0356f"
 INK = "#26364a"
 MUTED = "#526277"
 PANEL_BG = "#f4f7fb"
@@ -161,7 +163,9 @@ class Source:
         self.columns = columns
 
 
-TEXT_COLUMNS = {"frame_cooling": {"on": 1.0, "off": 0.0}}
+CHILLER_MODES = ((0, "off"), (1, "weak"), (2, "medium"), (3, "strong"))   # any other text is a gap in the plot
+TEXT_COLUMNS = {"frame_cooling": {"on": 1.0, "off": 0.0},
+                "chiller_mode": dict((name, float(code)) for code, name in CHILLER_MODES)}
 ON_OFF = ((0, "off"), (1, "on"))
 
 
@@ -288,6 +292,29 @@ def ami_source(base, poll_s):
                   gap_s=max(3 * poll_s, 30.0), nominal_s=poll_s)
 
 
+def vt_source(base):
+    groups = [
+        Group("kelvin", "Temperature (K)", 1.0, min_pad=0.5, short="K"),
+        Group("heater", "Heater (%)", 0.7, floor=0, min_pad=1, short="%"),
+        Group("flow", "Gas flow (L/h)", 0.7, floor=0, min_pad=5, short="L/h"),
+        Group("chiller", "Chiller", 0.5, ticks=CHILLER_MODES),
+    ]
+    variables = [
+        Var("probe_temp_K", "Probe (BCU)", "kelvin", VT_COLOR, width=1.4, default=True),
+        Var("probe_target_K", "Probe target", "kelvin", VT_COLOR, DASHED, alpha=0.8),
+        Var("shim_temp_K", "Shims", "kelvin", OLIVE, width=1.4, default=True),
+        Var("shim_target_K", "Shims target", "kelvin", OLIVE, DASHED, alpha=0.8),
+        Var("probe_heater_pct", "Probe heater", "heater", VT_COLOR, default=True),
+        Var("shim_heater_pct", "Shims heater", "heater", OLIVE, default=True),
+        Var("probe_gas_lph", "Probe gas", "flow", VT_COLOR, default=True),
+        Var("probe_gas_target_lph", "Probe gas target", "flow", VT_COLOR, DASHED, alpha=0.8),
+        Var("chiller_mode", "Chiller mode", "chiller", VT_COLOR, step=True),
+    ]
+    pattern = re.compile(r"^topspin_vt_(\d{4})-(\d\d)-(\d\d)_(\d\d)(\d\d)(\d\d)\.csv(\.gz)?$")
+    return Source("vt", "TopSpin temperature", "topspin_vt", VT_COLOR, Path(base) / VT_LOG_SUBDIR, pattern,
+                  local_name_time, "unix_time", "unix", groups, variables, gap_s=90.0, nominal_s=5.0)
+
+
 def build_sources(base):
     """MAS controllers in the config file's order (as in the monitor), then any other MAS log folders."""
     parser = configparser.ConfigParser(interpolation=None)
@@ -297,7 +324,7 @@ def build_sources(base):
         pass
     names, ami_poll = [], 60.0
     for section in parser.sections():
-        if section.lower() in ("lakeshore336", "amc527"):
+        if section.lower() in ("lakeshore336", "amc527", "topspinvt"):
             continue
         if section.lower() == "ami1700":
             try:
@@ -314,6 +341,8 @@ def build_sources(base):
     sources = [mas_source(base, name, MAS_COLORS[i % len(MAS_COLORS)]) for i, name in enumerate(names)]
     sources.append(lakeshore_source(base))
     sources.append(ami_source(base, ami_poll))
+    if (Path(base) / VT_LOG_SUBDIR).is_dir():
+        sources.append(vt_source(base))
     return sources
 
 
@@ -863,6 +892,7 @@ _DARK_FG = {          # light-mode text colour -> dark-mode text colour
     "#0f7f8c": "#33c1d1",   # LN2
     "#0072b2": "#4aa8ff",   # bearing
     "#d55e00": "#ff8c42",   # drive
+    "#a0356f": "#f07ab8",   # TopSpin temperature
 }
 _DARK_PLOT = {        # matplotlib colours
     "#ffffff": "#0f141a",
@@ -878,6 +908,7 @@ _DARK_PLOT = {        # matplotlib colours
     "#0f7f8c": "#33c1d1",
     "#0072b2": "#4aa8ff",
     "#d55e00": "#ff8c42",
+    "#a0356f": "#f07ab8",
     "#56b4e9": "#8fd0ff",   # viewer: bearing sense
     "#6b7480": "#9aa4b0",   # viewer: greys and olives
     "#a3aab3": "#6c7580",
